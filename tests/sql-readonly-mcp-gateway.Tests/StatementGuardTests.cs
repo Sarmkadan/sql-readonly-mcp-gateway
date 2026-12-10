@@ -1,0 +1,130 @@
+namespace SqlReadonlyMcpGateway.Tests;
+
+public class StatementGuardTests
+{
+    internal static SqlPolicy Policy(SqlDialect dialect = SqlDialect.Sqlite) => PolicyProvider.Parse($"""
+        dialect: {dialect.ToString().ToLowerInvariant()}
+        connectionString: "Data Source=x"
+        schemas:
+          - name: {(dialect == SqlDialect.Postgres ? "public" : dialect == SqlDialect.SqlServer ? "dbo" : "main")}
+            tables:
+              - name: users
+                columns: [id, name, email]
+                masked: [email]
+              - name: orders
+        """);
+
+    internal static SchemaCatalog Catalog(string schema = "main") => new(
+    [
+        new ColumnInfo(schema, "users", "id", "INTEGER", null),
+        new ColumnInfo(schema, "users", "name", "TEXT", null),
+        new ColumnInfo(schema, "users", "email", "TEXT", null),
+        new ColumnInfo(schema, "users", "password_hash", "TEXT", null),
+        new ColumnInfo(schema, "orders", "id", "INTEGER", null),
+        new ColumnInfo(schema, "orders", "user_id", "INTEGER", null),
+        new ColumnInfo(schema, "orders", "total", "REAL", null),
+    ]);
+
+    [Theory]
+    [InlineData("SELECT id, name FROM users")]
+    [InlineData("select id from users where name = 'x';")]
+    [InlineData("SELECT u.id, o.total FROM users u JOIN orders o ON o.user_id = u.id WHERE o.total > 10")]
+    [InlineData("WITH big AS (SELECT user_id, sum(total) AS s FROM orders GROUP BY user_id) SELECT * FROM big WHERE s > 5")]
+    [InlineData("SELECT count(*) FROM orders")]
+    [InlineData("SELECT id FROM main.users ORDER BY id LIMIT 5")]
+    [InlineData("SELECT email FROM users")]
+    [InlineData("SELECT u.email AS email, u.id FROM users u")]
+    [InlineData("SELECT * FROM orders")]
+    [InlineData("SELECT id FROM users WHERE id IN (SELECT user_id FROM orders)")]
+    [InlineData("SELECT name FROM users -- trailing comment with ; DROP TABLE users")]
+    [InlineData("SELECT 'it''s; DELETE' AS s FROM orders")]
+    public void Allows_safe_selects(string sql)
+    {
+        var result = StatementGuard.Check(sql, Policy(), Catalog());
+        Assert.True(result.Allowed, result.Reason);
+    }
+
+    [Fact]
+    public void Reports_referenced_tables()
+    {
+        var result = StatementGuard.Check("SELECT u.id FROM users u, orders o WHERE o.user_id = u.id", Policy(), Catalog());
+        Assert.True(result.Allowed, result.Reason);
+        Assert.Equal(["users", "orders"], result.Tables.Select(t => t.Table));
+    }
+
+    [Fact]
+    public void Rejects_unknown_table()
+    {
+        var result = StatementGuard.Check("SELECT k, v FROM secrets", Policy(), Catalog());
+        Assert.False(result.Allowed);
+        Assert.Contains("secrets", result.Reason);
+    }
+
+    [Fact]
+    public void Rejects_denied_column_even_without_star()
+    {
+        var result = StatementGuard.Check("SELECT id, password_hash FROM users", Policy(), Catalog());
+        Assert.False(result.Allowed);
+        Assert.Contains("password_hash", result.Reason);
+    }
+
+    [Fact]
+    public void Rejects_star_on_column_restricted_table()
+    {
+        Assert.False(StatementGuard.Check("SELECT * FROM users", Policy(), Catalog()).Allowed);
+        Assert.False(StatementGuard.Check("SELECT u.* FROM users u", Policy(), Catalog()).Allowed);
+    }
+
+    [Fact]
+    public void Multiplication_is_not_mistaken_for_star()
+    {
+        var result = StatementGuard.Check("SELECT id * 2 AS twice FROM users", Policy(), Catalog());
+        Assert.True(result.Allowed, result.Reason);
+    }
+
+    [Fact]
+    public void Extract_from_inside_function_is_not_a_table_reference()
+    {
+        var result = StatementGuard.Check("SELECT extract(year FROM created_at) AS y FROM orders", Policy(SqlDialect.Postgres), Catalog("public"));
+        Assert.True(result.Allowed, result.Reason);
+    }
+
+    [Fact]
+    public void Policy_denied_functions_extend_builtins()
+    {
+        var policy = Policy();
+        policy.DeniedFunctions.Add("upper");
+        Assert.False(StatementGuard.Check("SELECT upper(name) FROM users", policy, Catalog()).Allowed);
+    }
+
+    [Fact]
+    public void Sql_server_bracket_identifiers_resolve_to_tables()
+    {
+        var result = StatementGuard.Check("SELECT TOP 5 [id], [name] FROM [dbo].[users]", Policy(SqlDialect.SqlServer), Catalog("dbo"));
+        Assert.True(result.Allowed, result.Reason);
+        Assert.Equal(new TableRef("dbo", "users"), result.Tables.Single());
+    }
+
+    [Theory]
+    [InlineData("SELECT name FROM users ORDER BY email")]
+    [InlineData("SELECT name FROM users WHERE email LIKE 'a%'")]
+    [InlineData("SELECT lower(email) AS e FROM users")]
+    [InlineData("SELECT email AS contact FROM users")]
+    [InlineData("SELECT name FROM users UNION SELECT email FROM users")]
+    [InlineData("WITH x(e) AS (SELECT email FROM users) SELECT e FROM x")]
+    [InlineData("SELECT d.email FROM (SELECT email FROM users) d")]
+    [InlineData("SELECT u.name FROM users u JOIN users v ON u.email = v.email")]
+    [InlineData("SELECT name, count(*) FROM users GROUP BY name, email")]
+    public void Masked_columns_cannot_be_used_as_oracles(string sql)
+    {
+        var result = StatementGuard.Check(sql, Policy(), Catalog());
+        Assert.False(result.Allowed, $"expected rejection: {sql}");
+    }
+
+    [Fact]
+    public void Masked_column_passes_through_cte_under_own_name()
+    {
+        var result = StatementGuard.Check("WITH x AS (SELECT id, email FROM users) SELECT id, email FROM x", Policy(), Catalog());
+        Assert.True(result.Allowed, result.Reason);
+    }
+}
