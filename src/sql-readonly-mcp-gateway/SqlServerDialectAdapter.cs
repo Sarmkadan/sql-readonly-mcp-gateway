@@ -91,4 +91,212 @@ public sealed class SqlServerDialectAdapter : IDialectAdapter
 
     public string BuildSampleQuery(string schema, string table, IReadOnlyList<string> columns, int rows) =>
         $"SELECT TOP {rows.ToString(CultureInfo.InvariantCulture)} {string.Join(", ", columns.Select(QuoteIdentifier))} FROM {QuoteIdentifier(schema)}.{QuoteIdentifier(table)}";
+
+    /// <summary>
+    /// Derived-table rules: no CTEs, no FOR/OPTION clauses, and an ORDER BY needs TOP or OFFSET (appended as OFFSET 0 ROWS).
+    /// Every select-list item must have a unique name, otherwise SQL Server rejects the derived table.
+    /// </summary>
+    public string? WrapWithLimit(string sql, int maxRows)
+    {
+        if (maxRows < 1 || maxRows == int.MaxValue)
+        {
+            return null;
+        }
+
+        var body = sql.TrimEnd().TrimEnd(';').TrimEnd();
+        List<SqlToken> tokens;
+        try
+        {
+            tokens = SqlTokenizer.Tokenize(body, SqlDialect.SqlServer);
+        }
+        catch (SqlSyntaxException)
+        {
+            return null;
+        }
+
+        if (tokens.Count == 0 || !tokens[0].IsWord("SELECT"))
+        {
+            return null;
+        }
+
+        var depth = 0;
+        var hasOrderBy = false;
+        var hasPaging = false;
+        foreach (var token in tokens)
+        {
+            if (token.IsSymbol("("))
+            {
+                depth++;
+            }
+            else if (token.IsSymbol(")"))
+            {
+                depth--;
+            }
+            else if (depth == 0)
+            {
+                hasOrderBy |= token.IsWord("ORDER");
+                hasPaging |= token.IsWord("OFFSET") || token.IsWord("FETCH");
+                if (token.IsWord("FOR") || token.IsWord("OPTION") || token.IsWord("UNION") || token.IsWord("EXCEPT") || token.IsWord("INTERSECT"))
+                {
+                    return null;
+                }
+            }
+        }
+
+        if (!HasUniqueSelectListNames(tokens))
+        {
+            return null;
+        }
+
+        var inner = hasOrderBy && !hasPaging ? body + "\nOFFSET 0 ROWS" : body;
+        return $"SELECT TOP ({(maxRows + 1).ToString(CultureInfo.InvariantCulture)}) * FROM (\n{inner}\n) AS _q";
+    }
+
+    /// <summary>True only for a flat select list where every item is an explicit alias or a plain column reference, all distinct.</summary>
+    private static bool HasUniqueSelectListNames(List<SqlToken> tokens)
+    {
+        var i = 1;
+        if (i < tokens.Count && (tokens[i].IsWord("DISTINCT") || tokens[i].IsWord("ALL")))
+        {
+            i++;
+        }
+
+        if (i < tokens.Count && tokens[i].IsWord("TOP"))
+        {
+            i++;
+            if (i < tokens.Count && tokens[i].IsSymbol("("))
+            {
+                i = SkipParens(tokens, i);
+            }
+            else
+            {
+                i++;
+            }
+
+            if (i < tokens.Count && tokens[i].IsWord("PERCENT"))
+            {
+                i++;
+            }
+
+            if (i + 1 < tokens.Count && tokens[i].IsWord("WITH") && tokens[i + 1].IsWord("TIES"))
+            {
+                i += 2;
+            }
+        }
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var itemStart = i;
+        var depth = 0;
+        for (var k = i; k <= tokens.Count; k++)
+        {
+            var end = k == tokens.Count;
+            var token = end ? default : tokens[k];
+            if (!end && token.IsSymbol("("))
+            {
+                depth++;
+                continue;
+            }
+
+            if (!end && token.IsSymbol(")"))
+            {
+                if (--depth < 0)
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (!end && depth > 0)
+            {
+                continue;
+            }
+
+            if (end || token.IsSymbol(",") || token.IsWord("FROM") || token.IsWord("WHERE") || token.IsWord("GROUP")
+                || token.IsWord("HAVING") || token.IsWord("ORDER"))
+            {
+                if (!TryGetColumnName(tokens, itemStart, k, out var name) || !names.Add(name))
+                {
+                    return false;
+                }
+
+                if (end || !token.IsSymbol(","))
+                {
+                    return true;
+                }
+
+                itemStart = k + 1;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryGetColumnName(List<SqlToken> tokens, int from, int to, out string name)
+    {
+        name = "";
+        if (from >= to || tokens[to - 1].IsSymbol("*"))
+        {
+            return false;
+        }
+
+        var depth = 0;
+        for (var k = from; k < to; k++)
+        {
+            if (tokens[k].IsSymbol("("))
+            {
+                depth++;
+            }
+            else if (tokens[k].IsSymbol(")"))
+            {
+                depth--;
+            }
+            else if (depth == 0 && tokens[k].IsWord("AS"))
+            {
+                if (k + 2 != to || !tokens[k + 1].IsIdentifier)
+                {
+                    return false;
+                }
+
+                name = tokens[k + 1].Text;
+                return true;
+            }
+        }
+
+        // Plain column reference: identifier, or identifier.identifier... with an odd token count.
+        if ((to - from) % 2 == 0)
+        {
+            return false;
+        }
+
+        for (var k = from; k < to; k++)
+        {
+            var isNameSlot = (k - from) % 2 == 0;
+            if (isNameSlot ? !tokens[k].IsIdentifier : !tokens[k].IsSymbol("."))
+            {
+                return false;
+            }
+        }
+
+        name = tokens[to - 1].Text;
+        return true;
+    }
+
+    private static int SkipParens(List<SqlToken> tokens, int open)
+    {
+        var depth = 0;
+        for (var k = open; k < tokens.Count; k++)
+        {
+            if (tokens[k].IsSymbol("("))
+            {
+                depth++;
+            }
+            else if (tokens[k].IsSymbol(")") && --depth == 0)
+            {
+                return k + 1;
+            }
+        }
+
+        return tokens.Count;
+    }
 }

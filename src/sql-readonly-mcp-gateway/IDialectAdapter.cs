@@ -21,6 +21,12 @@ public interface IDialectAdapter
     string QuoteIdentifier(string identifier);
 
     string BuildSampleQuery(string schema, string table, IReadOnlyList<string> columns, int rows);
+
+    /// <summary>
+    /// Wraps a SELECT so the engine produces at most <paramref name="maxRows"/> + 1 rows (the extra row signals a hit).
+    /// Returns null when the statement cannot be wrapped safely on this dialect; callers then run the original text.
+    /// </summary>
+    string? WrapWithLimit(string sql, int maxRows);
 }
 
 /// <summary>

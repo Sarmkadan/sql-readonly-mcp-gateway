@@ -70,4 +70,15 @@ public sealed class PostgresDialectAdapter : IDialectAdapter
 
     public string BuildSampleQuery(string schema, string table, IReadOnlyList<string> columns, int rows) =>
         $"SELECT {string.Join(", ", columns.Select(QuoteIdentifier))} FROM {QuoteIdentifier(schema)}.{QuoteIdentifier(table)} LIMIT {rows.ToString(CultureInfo.InvariantCulture)}";
+
+    public string? WrapWithLimit(string sql, int maxRows)
+    {
+        if (maxRows < 1 || maxRows == int.MaxValue)
+        {
+            return null;
+        }
+
+        var body = sql.TrimEnd().TrimEnd(';').TrimEnd();
+        return $"SELECT * FROM (\n{body}\n) AS _q LIMIT {(maxRows + 1).ToString(CultureInfo.InvariantCulture)}";
+    }
 }

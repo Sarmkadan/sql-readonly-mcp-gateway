@@ -208,9 +208,10 @@ public sealed class GatewayService : IDisposable
     {
         var adapter = _adapterFactory(policy.Dialect);
         await using var session = await adapter.OpenReadOnlyAsync(policy.ResolveConnectionString(), policy.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
+        var executed = PushDownLimit(adapter, sql, policy, catalog, maxRows);
         if (policy.MaxCost > 0)
         {
-            var plan = await adapter.ExplainAsync(session, sql, cancellationToken).ConfigureAwait(false);
+            var plan = await adapter.ExplainAsync(session, executed, cancellationToken).ConfigureAwait(false);
             if (plan.Cost > policy.MaxCost)
             {
                 throw new QueryRejectedException(
@@ -223,7 +224,7 @@ public sealed class GatewayService : IDisposable
         using var registration = timeout.Token.Register(() => session.Interrupt?.Invoke());
         try
         {
-            using var cmd = session.CreateCommand(sql);
+            using var cmd = session.CreateCommand(executed);
             using var reader = await cmd.ExecuteReaderAsync(timeout.Token).ConfigureAwait(false);
             var names = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToList();
             var (keep, mask) = ResolveColumns(names, policy, catalog, verdict);
@@ -248,12 +249,28 @@ public sealed class GatewayService : IDisposable
                 rows.Add(row);
             }
 
+            if (limitHit)
+            {
+                // Stop the engine before the reader is disposed; otherwise SQL Server drains the remaining rows on close.
+                cmd.Cancel();
+            }
+
             return new QueryResult(keep.Select(o => names[o]).ToList(), rows, limitHit, maxRows);
         }
         catch (Exception ex) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested && ex is DbException or OperationCanceledException)
         {
             throw new TimeoutException($"Query exceeded the timeout of {policy.TimeoutSeconds}s and was cancelled.", ex);
         }
+    }
+
+    /// <summary>
+    /// Returns the wrapped statement only when it still passes the guard; masking and column allowlists are
+    /// enforced on the unwrapped shape, so anything the guard refuses in the wrapper runs as the original text.
+    /// </summary>
+    private static string PushDownLimit(IDialectAdapter adapter, string sql, SqlPolicy policy, SchemaCatalog catalog, int maxRows)
+    {
+        var wrapped = adapter.WrapWithLimit(sql, maxRows);
+        return wrapped is not null && StatementGuard.Check(wrapped, policy, catalog).Allowed ? wrapped : sql;
     }
 
     /// <summary>Post-query defence: drops denied columns and flags masked ones by result column name.</summary>
