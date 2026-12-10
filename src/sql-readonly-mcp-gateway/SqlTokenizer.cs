@@ -53,7 +53,13 @@ public static class SqlTokenizer
 
             if (c == '/' && Peek(sql, i + 1) == '*')
             {
+                var commentStart = i;
                 i = SkipBlockComment(sql, i, nested: dialect != SqlDialect.Sqlite);
+                if (IsWordChar(Peek(sql, commentStart - 1)) && IsWordChar(Peek(sql, i)))
+                {
+                    throw new SqlSyntaxException("A comment cannot split a word.");
+                }
+
                 continue;
             }
 
@@ -69,6 +75,15 @@ public static class SqlTokenizer
             {
                 i = ReadQuoted(sql, i + 1, '\'', backslashEscapes: false, out var text);
                 tokens.Add(new SqlToken(SqlTokenKind.StringLiteral, text, start));
+                continue;
+            }
+
+            if ((c == 'U' || c == 'u') && Peek(sql, i + 1) == '&' && (Peek(sql, i + 2) is '\'' or '"'))
+            {
+                var quote = Peek(sql, i + 2);
+                i = ReadQuoted(sql, i + 2, quote, backslashEscapes: false, out var raw);
+                var decoded = DecodeUnicodeText(raw);
+                tokens.Add(new SqlToken(quote == '"' ? SqlTokenKind.QuotedIdentifier : SqlTokenKind.StringLiteral, decoded, start));
                 continue;
             }
 
@@ -175,6 +190,63 @@ public static class SqlTokenizer
     }
 
     private static char Peek(string s, int i) => i >= 0 && i < s.Length ? s[i] : '\0';
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '$' || c == '#';
+
+    /// <summary>
+    /// Decodes the body of a U&amp;'...' or U&amp;"..." literal using the default escape character backslash:
+    /// \XXXX and \+XXXXXX code points and \\ for a literal backslash. Malformed escapes, NUL, surrogates and
+    /// code points above U+10FFFF throw <see cref="SqlSyntaxException"/>.
+    /// </summary>
+    private static string DecodeUnicodeText(string raw)
+    {
+        var sb = new StringBuilder(raw.Length);
+        for (var i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] != '\\')
+            {
+                sb.Append(raw[i]);
+                continue;
+            }
+
+            if (Peek(raw, i + 1) == '\\')
+            {
+                sb.Append('\\');
+                i++;
+                continue;
+            }
+
+            var plus = Peek(raw, i + 1) == '+';
+            var digits = plus ? 6 : 4;
+            var hexStart = i + (plus ? 2 : 1);
+            if (hexStart + digits > raw.Length || !TryParseHex(raw, hexStart, digits, out var codePoint)
+                || codePoint == 0 || codePoint > 0x10FFFF || codePoint is >= 0xD800 and <= 0xDFFF)
+            {
+                throw new SqlSyntaxException("Invalid Unicode escape in U& text.");
+            }
+
+            sb.Append(char.ConvertFromUtf32(codePoint));
+            i = hexStart + digits - 1;
+        }
+
+        return sb.ToString();
+    }
+
+    private static bool TryParseHex(string s, int start, int count, out int value)
+    {
+        value = 0;
+        for (var k = start; k < start + count; k++)
+        {
+            if (!Uri.IsHexDigit(s[k]))
+            {
+                return false;
+            }
+
+            value = value * 16 + Uri.FromHex(s[k]);
+        }
+
+        return true;
+    }
 
     private static int SkipBlockComment(string sql, int i, bool nested)
     {

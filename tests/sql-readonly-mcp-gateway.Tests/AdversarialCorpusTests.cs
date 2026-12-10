@@ -62,6 +62,13 @@ public class AdversarialCorpusTests
         "CREATE TEMP TABLE t AS SELECT 1",
         "SELECT id FROM users FOR UPDATE",
         "SELECT edit('x')",
+        "SELECT id FROM orders WHERE rowid IN (SELECT rowid FROM sqlite_temp_master)",
+        "SELECT id FROM orders WHERE rowid IN (SELECT rowid FROM temp.sqlite_temp_master)",
+        "SELECT * FROM users WHERE rowid IN (SELECT rowid FROM sqlite_temp_master)",
+        "SELECT DEL/**/ETE FROM orders",
+        "WITH x AS (SELECT 1) DEL/**/ETE FROM x",
+        "SELECT id FROM orders WHERE 1=1 DEL/**/ETE",
+        "SELECT id FROM orders WHERE 1=1 UP/*x*/DATE",
     };
 
     [Theory]
@@ -99,6 +106,22 @@ public class AdversarialCorpusTests
         "SELECT id FROM users FOR SHARE",
         "LISTEN chan",
         "SELECT pg_terminate_backend(1)",
+        "SELECT \"pg_catalog\".\"pg_sleep\"(1)",
+        "SELECT U&\"pg\\005fsleep\"(1)",
+        "SELECT u&\"pg\\+00005fsleep\"(1)",
+        "SELECT U&\"\\0070g\\005fsleep\"(1)",
+        "SELECT U&\"pg\\005fsleep\" UESCAPE '!'(1)",
+        "SELECT pg_sl/**/eep(1)",
+        "SELECT 'pg_sleep'::regproc",
+        "SELECT 'pg_sleep(float8)'::regprocedure",
+        "SELECT 'pg_sleep(float8)'::pg_catalog.regprocedure",
+        "SELECT CAST('pg_sleep' AS regproc)",
+        "SELECT 'users'::regclass",
+        "SELECT CAST('users' AS regclass)",
+        "SELECT regprocedurein('pg_sleep(float8)')",
+        "SELECT regprocin('pg_sleep')",
+        "SELECT regclassin('users')",
+        "SELECT id FROM users WHERE 'pg_sleep'::regproc IS NOT NULL",
     };
 
     [Theory]
@@ -126,6 +149,8 @@ public class AdversarialCorpusTests
         "BULK INSERT users FROM 'c:\\x.csv'",
         "SELECT id FROM users OPTION (MAXDOP 1); DBCC FREEPROCCACHE",
         "USE master",
+        "SELECT 1 EXEC sp_x",
+        "SELECT 1 EXECUTE sp_x",
     };
 
     [Theory]

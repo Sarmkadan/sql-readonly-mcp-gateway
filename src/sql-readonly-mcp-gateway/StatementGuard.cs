@@ -19,7 +19,13 @@ public static class StatementGuard
         "SAVEPOINT", "RELEASE", "PREPARE", "DEALLOCATE", "LISTEN", "NOTIFY", "UNLISTEN", "LOAD", "RESET",
         "DISCARD", "CHECKPOINT", "CLUSTER", "REFRESH", "SECURITY", "WAITFOR", "SHUTDOWN", "KILL", "BULK",
         "OPENROWSET", "OPENQUERY", "OPENDATASOURCE", "OPENXML", "BACKUP", "RESTORE", "DBCC", "USE", "GO",
-        "REPLACE", "IMPORT", "EXPORT", "OUTFILE", "DUMPFILE", "SHARE", "NOWAIT", "SKIP",
+        "REPLACE", "IMPORT", "EXPORT", "OUTFILE", "DUMPFILE", "SHARE", "NOWAIT", "SKIP", "UESCAPE",
+    };
+
+    /// <summary>reg* types whose input can resolve or invoke catalog objects; casting to them is refused.</summary>
+    private static readonly HashSet<string> RestrictedCastTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "regproc", "regprocedure", "regclass",
     };
 
     private static readonly HashSet<string> BuiltInDeniedFunctions = new(StringComparer.OrdinalIgnoreCase)
@@ -31,7 +37,7 @@ public static class StatementGuard
         "pg_rotate_logfile", "set_config", "current_setting", "pg_advisory_lock", "pg_advisory_xact_lock",
         "pg_try_advisory_lock", "query_to_xml", "query_to_xml_and_xmlschema", "table_to_xml", "cursor_to_xml",
         "nextval", "setval", "txid_current", "pg_switch_wal", "pg_create_restore_point", "pg_file_write",
-        "pg_notify", "pg_ls_waldir", "pg_backend_pid",
+        "pg_notify", "pg_ls_waldir", "pg_backend_pid", "regprocin", "regprocedurein", "regclassin",
         // SQL Server
         "xp_cmdshell", "xp_dirtree", "xp_fileexist", "xp_regread", "xp_subdirs", "sp_executesql",
         "sp_oacreate", "sp_oamethod", "sp_configure", "openrowset", "openquery", "opendatasource",
@@ -109,6 +115,14 @@ public static class StatementGuard
             }
         }
 
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if (IsRestrictedCastTarget(tokens, i))
+            {
+                return GuardResult.Reject($"Cast to '{tokens[i].Text}' is not allowed in a read-only query.");
+            }
+        }
+
         var depth = new int[tokens.Count];
         var functionParen = new bool[tokens.Count];
         if (!ComputeNesting(tokens, depth, functionParen, out var nestingError))
@@ -164,6 +178,56 @@ public static class StatementGuard
 
         var columnError = CheckColumns(tokens, depth, ctes, rules, catalog);
         return columnError is null ? new GuardResult(true, null, refs) : GuardResult.Reject(columnError);
+    }
+
+    /// <summary>True when token <paramref name="i"/> is a restricted reg* type used as the target of '::' or CAST(... AS ...).</summary>
+    private static bool IsRestrictedCastTarget(List<SqlToken> tokens, int i)
+    {
+        if (!tokens[i].IsIdentifier || !RestrictedCastTypes.Contains(tokens[i].Text))
+        {
+            return false;
+        }
+
+        var start = i;
+        while (start >= 2 && tokens[start - 1].IsSymbol(".") && tokens[start - 2].IsIdentifier)
+        {
+            start -= 2;
+        }
+
+        if (start == 0)
+        {
+            return false;
+        }
+
+        if (tokens[start - 1].IsSymbol("::"))
+        {
+            return true;
+        }
+
+        return tokens[start - 1].IsWord("AS") && IsInsideCast(tokens, start - 1);
+    }
+
+    private static bool IsInsideCast(List<SqlToken> tokens, int index)
+    {
+        var open = 0;
+        for (var k = index - 1; k >= 0; k--)
+        {
+            if (tokens[k].IsSymbol(")"))
+            {
+                open++;
+            }
+            else if (tokens[k].IsSymbol("("))
+            {
+                if (open == 0)
+                {
+                    return k > 0 && tokens[k - 1].IsWord("CAST");
+                }
+
+                open--;
+            }
+        }
+
+        return false;
     }
 
     private static bool ComputeNesting(List<SqlToken> tokens, int[] depth, bool[] functionParen, out string? error)
