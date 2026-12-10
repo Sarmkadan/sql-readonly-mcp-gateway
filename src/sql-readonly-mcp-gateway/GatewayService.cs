@@ -1,0 +1,344 @@
+using System.Data.Common;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+
+namespace SqlReadonlyMcpGateway;
+
+/// <summary>
+/// Orchestrates guard, cost check, read-only execution, column filtering, masking, shaping and auditing.
+/// Every public method returns text suitable for an MCP tool response and never throws for user errors.
+/// </summary>
+public sealed class GatewayService : IDisposable
+{
+    private readonly PolicyProvider _policies;
+    private readonly IAuditSink _audit;
+    private readonly Func<SqlDialect, IDialectAdapter> _adapterFactory;
+    private readonly SemaphoreSlim _catalogGate = new(1, 1);
+    private (int Version, SchemaCatalog Catalog)? _catalogCache;
+
+    public GatewayService(PolicyProvider policies, IAuditSink audit, Func<SqlDialect, IDialectAdapter>? adapterFactory = null)
+    {
+        _policies = policies;
+        _audit = audit;
+        _adapterFactory = adapterFactory ?? ReadOnlySession.AdapterFor;
+    }
+
+    public async Task<string> RunQueryAsync(string sql, ResultFormat format = ResultFormat.Markdown, CancellationToken cancellationToken = default)
+    {
+        var policy = _policies.Current;
+        return await ExecuteAsync("run_query", sql, policy, format, policy.MaxRows, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<string> SampleRowsAsync(string table, int rows = 10, CancellationToken cancellationToken = default)
+    {
+        var policy = _policies.Current;
+        var (schema, name) = SplitName(table, policy);
+        var rule = policy.FindTable(schema, name);
+        if (rule is null)
+        {
+            return await RejectAsync("sample_rows", table, $"Table '{table}' is not allowed by policy.", Stopwatch.StartNew(), cancellationToken).ConfigureAwait(false);
+        }
+
+        SchemaCatalog catalog;
+        try
+        {
+            catalog = await GetCatalogAsync(policy, cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbException ex)
+        {
+            return $"Error: could not read the schema: {ex.Message}";
+        }
+
+        var columns = catalog.ColumnsOf(schema, name).Where(c => rule.IsColumnAllowed(c.Column)).Select(c => c.Column).ToList();
+        if (columns.Count == 0)
+        {
+            return $"Error: table '{schema}.{name}' does not exist or has no permitted columns.";
+        }
+
+        var limit = Math.Clamp(rows, 1, policy.MaxRows);
+        var sql = _adapterFactory(policy.Dialect).BuildSampleQuery(schema, name, columns, limit);
+        return await ExecuteAsync("sample_rows", sql, policy, ResultFormat.Markdown, limit, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<string> ExplainQueryAsync(string sql, CancellationToken cancellationToken = default)
+    {
+        var policy = _policies.Current;
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var catalog = await GetCatalogAsync(policy, cancellationToken).ConfigureAwait(false);
+            var verdict = StatementGuard.Check(sql, policy, catalog);
+            if (!verdict.Allowed)
+            {
+                return await RejectAsync("explain_query", sql, verdict.Reason!, sw, cancellationToken).ConfigureAwait(false);
+            }
+
+            var adapter = _adapterFactory(policy.Dialect);
+            await using var session = await adapter.OpenReadOnlyAsync(policy.ResolveConnectionString(), policy.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
+            var plan = await adapter.ExplainAsync(session, sql, cancellationToken).ConfigureAwait(false);
+            await AuditAsync("explain_query", sql, "ok", null, 0, sw, cancellationToken).ConfigureAwait(false);
+            var verdictLine = policy.MaxCost > 0
+                ? plan.Cost > policy.MaxCost ? $"exceeds maxCost {policy.MaxCost.ToString(CultureInfo.InvariantCulture)}; run_query would reject it" : $"within maxCost {policy.MaxCost.ToString(CultureInfo.InvariantCulture)}"
+                : "cost ceiling disabled";
+            return $"Estimated cost: {plan.Cost.ToString("0.##", CultureInfo.InvariantCulture)} ({verdictLine})\n\n```\n{plan.Text}\n```\n";
+        }
+        catch (DbException ex)
+        {
+            await AuditAsync("explain_query", sql, "error", ex.Message, 0, sw, cancellationToken).ConfigureAwait(false);
+            return $"Error: {ex.Message}";
+        }
+    }
+
+    public async Task<string> DescribeSchemaAsync(string? tableFilter = null, CancellationToken cancellationToken = default)
+    {
+        var policy = _policies.Current;
+        SchemaCatalog catalog;
+        try
+        {
+            catalog = (await GetCatalogAsync(policy, cancellationToken).ConfigureAwait(false)).FilterBy(policy);
+        }
+        catch (DbException ex)
+        {
+            return $"Error: could not read the schema: {ex.Message}";
+        }
+
+        var groups = catalog.Columns
+            .Where(c => string.IsNullOrWhiteSpace(tableFilter) || c.Table.Contains(tableFilter, StringComparison.OrdinalIgnoreCase))
+            .GroupBy(c => (c.Schema, c.Table))
+            .ToList();
+        if (groups.Count == 0)
+        {
+            return "No permitted tables match.";
+        }
+
+        var sb = new StringBuilder();
+        foreach (var g in groups)
+        {
+            var rule = policy.FindTable(g.Key.Schema, g.Key.Table)!;
+            sb.Append("## ").Append(g.Key.Schema).Append('.').Append(g.Key.Table).Append('\n');
+            sb.Append("| column | type | masked | comment |\n|---|---|---|---|\n");
+            foreach (var c in g)
+            {
+                sb.Append("| ").Append(c.Column).Append(" | ").Append(c.DataType).Append(" | ")
+                    .Append(rule.IsMasked(c.Column) ? "yes" : "").Append(" | ").Append(c.Comment ?? "").Append(" |\n");
+            }
+
+            sb.Append('\n');
+        }
+
+        sb.Append("Limits: maxRows=").Append(policy.MaxRows).Append(", timeout=").Append(policy.TimeoutSeconds).Append('s')
+            .Append(policy.MaxCost > 0 ? $", maxCost={policy.MaxCost.ToString(CultureInfo.InvariantCulture)}" : "").Append('\n');
+        return sb.ToString();
+    }
+
+    public async Task<string> FindColumnsAsync(string query, int limit = 20, CancellationToken cancellationToken = default)
+    {
+        var policy = _policies.Current;
+        SchemaCatalog catalog;
+        try
+        {
+            catalog = (await GetCatalogAsync(policy, cancellationToken).ConfigureAwait(false)).FilterBy(policy);
+        }
+        catch (DbException ex)
+        {
+            return $"Error: could not read the schema: {ex.Message}";
+        }
+
+        var matches = FuzzyMatcher.Find(catalog.Columns, query, Math.Clamp(limit, 1, 100));
+        if (matches.Count == 0)
+        {
+            return $"No permitted columns match '{query}'.";
+        }
+
+        var sb = new StringBuilder("| table | column | type | score | comment |\n|---|---|---|---|---|\n");
+        foreach (var m in matches)
+        {
+            sb.Append("| ").Append(m.Column.Schema).Append('.').Append(m.Column.Table).Append(" | ").Append(m.Column.Column)
+                .Append(" | ").Append(m.Column.DataType).Append(" | ").Append(m.Score.ToString("0.00", CultureInfo.InvariantCulture))
+                .Append(" | ").Append(m.Column.Comment ?? "").Append(" |\n");
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>Runs a statement and returns the filtered, masked result (no shaping). Exposed for tests and embedding.</summary>
+    public async Task<QueryResult> QueryAsync(string sql, CancellationToken cancellationToken = default)
+    {
+        var policy = _policies.Current;
+        var catalog = await GetCatalogAsync(policy, cancellationToken).ConfigureAwait(false);
+        var verdict = StatementGuard.Check(sql, policy, catalog);
+        if (!verdict.Allowed)
+        {
+            throw new QueryRejectedException(verdict.Reason!);
+        }
+
+        return await RunCheckedAsync(sql, policy, catalog, verdict, policy.MaxRows, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<string> ExecuteAsync(string tool, string sql, SqlPolicy policy, ResultFormat format, int maxRows, CancellationToken cancellationToken)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var catalog = await GetCatalogAsync(policy, cancellationToken).ConfigureAwait(false);
+            var verdict = StatementGuard.Check(sql, policy, catalog);
+            if (!verdict.Allowed)
+            {
+                return await RejectAsync(tool, sql, verdict.Reason!, sw, cancellationToken).ConfigureAwait(false);
+            }
+
+            var result = await RunCheckedAsync(sql, policy, catalog, verdict, maxRows, cancellationToken).ConfigureAwait(false);
+            await AuditAsync(tool, sql, "ok", null, result.Rows.Count, sw, cancellationToken).ConfigureAwait(false);
+            return ResultShaper.Shape(result, format, policy.TokenBudget);
+        }
+        catch (QueryRejectedException ex)
+        {
+            return await RejectAsync(tool, sql, ex.Message, sw, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is DbException or TimeoutException or InvalidOperationException)
+        {
+            await AuditAsync(tool, sql, "error", ex.Message, 0, sw, cancellationToken).ConfigureAwait(false);
+            return $"Error: {ex.Message}";
+        }
+    }
+
+    private async Task<QueryResult> RunCheckedAsync(string sql, SqlPolicy policy, SchemaCatalog catalog, GuardResult verdict, int maxRows, CancellationToken cancellationToken)
+    {
+        var adapter = _adapterFactory(policy.Dialect);
+        await using var session = await adapter.OpenReadOnlyAsync(policy.ResolveConnectionString(), policy.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
+        if (policy.MaxCost > 0)
+        {
+            var plan = await adapter.ExplainAsync(session, sql, cancellationToken).ConfigureAwait(false);
+            if (plan.Cost > policy.MaxCost)
+            {
+                throw new QueryRejectedException(
+                    $"Estimated cost {plan.Cost.ToString("0.##", CultureInfo.InvariantCulture)} exceeds maxCost {policy.MaxCost.ToString(CultureInfo.InvariantCulture)}.");
+            }
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(policy.TimeoutSeconds));
+        using var registration = timeout.Token.Register(() => session.Interrupt?.Invoke());
+        try
+        {
+            using var cmd = session.CreateCommand(sql);
+            using var reader = await cmd.ExecuteReaderAsync(timeout.Token).ConfigureAwait(false);
+            var names = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToList();
+            var (keep, mask) = ResolveColumns(names, policy, catalog, verdict);
+            var rows = new List<object?[]>();
+            var limitHit = false;
+            while (await reader.ReadAsync(timeout.Token).ConfigureAwait(false))
+            {
+                if (rows.Count == maxRows)
+                {
+                    limitHit = true;
+                    break;
+                }
+
+                var row = new object?[keep.Count];
+                for (var k = 0; k < keep.Count; k++)
+                {
+                    var ordinal = keep[k];
+                    var value = reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal);
+                    row[k] = mask[k] && value is not null ? policy.MaskValue : value;
+                }
+
+                rows.Add(row);
+            }
+
+            return new QueryResult(keep.Select(o => names[o]).ToList(), rows, limitHit, maxRows);
+        }
+        catch (Exception ex) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested && ex is DbException or OperationCanceledException)
+        {
+            throw new TimeoutException($"Query exceeded the timeout of {policy.TimeoutSeconds}s and was cancelled.", ex);
+        }
+    }
+
+    /// <summary>Post-query defence: drops denied columns and flags masked ones by result column name.</summary>
+    private static (List<int> Keep, List<bool> Mask) ResolveColumns(List<string> names, SqlPolicy policy, SchemaCatalog catalog, GuardResult verdict)
+    {
+        var rules = verdict.Tables
+            .Select(t => (Schema: t.Schema ?? policy.DefaultSchema, Rule: policy.FindTable(t.Schema, t.Table)))
+            .Where(x => x.Rule is not null)
+            .ToList();
+        var keep = new List<int>();
+        var mask = new List<bool>();
+        for (var i = 0; i < names.Count; i++)
+        {
+            var name = names[i];
+            var owners = rules.Where(r => catalog.ColumnsOf(r.Schema, r.Rule!.Name).Any(c => SqlPolicy.Eq(c.Column, name))).ToList();
+            if (owners.Count > 0 && owners.All(o => !o.Rule!.IsColumnAllowed(name)))
+            {
+                continue;
+            }
+
+            keep.Add(i);
+            mask.Add(rules.Any(r => r.Rule!.IsMasked(name)));
+        }
+
+        return (keep, mask);
+    }
+
+    private async Task<SchemaCatalog> GetCatalogAsync(SqlPolicy policy, CancellationToken cancellationToken)
+    {
+        var version = _policies.Version;
+        if (_catalogCache is { } cached && cached.Version == version)
+        {
+            return cached.Catalog;
+        }
+
+        await _catalogGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_catalogCache is { } again && again.Version == version)
+            {
+                return again.Catalog;
+            }
+
+            var adapter = _adapterFactory(policy.Dialect);
+            await using var session = await adapter.OpenReadOnlyAsync(policy.ResolveConnectionString(), policy.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
+            var catalog = new SchemaCatalog(await adapter.LoadCatalogAsync(session, cancellationToken).ConfigureAwait(false));
+            _catalogCache = (version, catalog);
+            return catalog;
+        }
+        finally
+        {
+            _catalogGate.Release();
+        }
+    }
+
+    public void Dispose() => _catalogGate.Dispose();
+
+    private static (string Schema, string Table) SplitName(string table, SqlPolicy policy)
+    {
+        var dot = table.IndexOf('.', StringComparison.Ordinal);
+        return dot > 0 ? (table[..dot], table[(dot + 1)..]) : (policy.DefaultSchema, table);
+    }
+
+    private async Task<string> RejectAsync(string tool, string sql, string reason, Stopwatch sw, CancellationToken cancellationToken)
+    {
+        await AuditAsync(tool, sql, "rejected", reason, 0, sw, cancellationToken).ConfigureAwait(false);
+        return $"Rejected: {reason}";
+    }
+
+    private Task AuditAsync(string tool, string? sql, string outcome, string? reason, int rows, Stopwatch sw, CancellationToken cancellationToken) =>
+        _audit.WriteAsync(new AuditEntry(DateTimeOffset.UtcNow, tool, sql, outcome, reason, rows, sw.ElapsedMilliseconds), cancellationToken);
+}
+
+public sealed class QueryRejectedException : Exception
+{
+    public QueryRejectedException(string message)
+        : base(message)
+    {
+    }
+
+    public QueryRejectedException()
+    {
+    }
+
+    public QueryRejectedException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
