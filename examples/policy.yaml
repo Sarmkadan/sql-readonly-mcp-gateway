@@ -1,0 +1,20 @@
+# Policy for sql-readonly-mcp-gateway. Edits are picked up without a restart.
+dialect: sqlite            # sqlite | postgres | sqlServer
+connectionString: "Data Source=shop.db"
+# connectionStringEnv: SHOP_DB   # preferred: keep secrets out of the file
+maxRows: 200
+timeoutSeconds: 15
+maxCost: 5000              # planner cost ceiling from EXPLAIN; 0 disables
+tokenBudget: 4000          # approximate tokens per tool response
+maskValue: "***"
+deniedFunctions: [upper]   # added to the built-in denylist
+audit:
+  kind: jsonl              # jsonl | sqlite | none
+  path: audit.jsonl
+schemas:
+  - name: main
+    tables:
+      - name: customers
+        columns: [id, name, email, country, created_at]
+        masked: [email]
+      - name: orders       # no column list = every column allowed
