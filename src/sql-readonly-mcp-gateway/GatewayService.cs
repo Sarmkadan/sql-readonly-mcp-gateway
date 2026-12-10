@@ -16,6 +16,7 @@ public sealed class GatewayService : IDisposable
     private readonly Func<SqlDialect, IDialectAdapter> _adapterFactory;
     private readonly SemaphoreSlim _catalogGate = new(1, 1);
     private (int Version, SchemaCatalog Catalog)? _catalogCache;
+    private volatile string? _auditError;
 
     public GatewayService(PolicyProvider policies, IAuditSink audit, Func<SqlDialect, IDialectAdapter>? adapterFactory = null)
     {
@@ -109,7 +110,7 @@ public sealed class GatewayService : IDisposable
             .ToList();
         if (groups.Count == 0)
         {
-            return "No permitted tables match.";
+            return WithAuditNote("No permitted tables match.");
         }
 
         var sb = new StringBuilder();
@@ -129,7 +130,7 @@ public sealed class GatewayService : IDisposable
 
         sb.Append("Limits: maxRows=").Append(policy.MaxRows).Append(", timeout=").Append(policy.TimeoutSeconds).Append('s')
             .Append(policy.MaxCost > 0 ? $", maxCost={policy.MaxCost.ToString(CultureInfo.InvariantCulture)}" : "").Append('\n');
-        return sb.ToString();
+        return WithAuditNote(sb.ToString());
     }
 
     public async Task<string> FindColumnsAsync(string query, int limit = 20, CancellationToken cancellationToken = default)
@@ -322,8 +323,25 @@ public sealed class GatewayService : IDisposable
         return $"Rejected: {reason}";
     }
 
-    private Task AuditAsync(string tool, string? sql, string outcome, string? reason, int rows, Stopwatch sw, CancellationToken cancellationToken) =>
-        _audit.WriteAsync(new AuditEntry(DateTimeOffset.UtcNow, tool, sql, outcome, reason, rows, sw.ElapsedMilliseconds), cancellationToken);
+    /// <summary>Writes the audit entry. A failed write is reported on stderr and flagged in describe_schema; it never fails the tool call.</summary>
+    private async Task AuditAsync(string tool, string? sql, string outcome, string? reason, int rows, Stopwatch sw, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _audit.WriteAsync(new AuditEntry(DateTimeOffset.UtcNow, tool, sql, outcome, reason, rows, sw.ElapsedMilliseconds), cancellationToken).ConfigureAwait(false);
+            _auditError = null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _auditError = ex.GetType().Name;
+            await Console.Error.WriteLineAsync($"sql-readonly-mcp-gateway: audit write failed: {ex.GetType().Name}: {ex.Message}").ConfigureAwait(false);
+        }
+    }
+
+    private string WithAuditNote(string text) =>
+        _auditError is null
+            ? text
+            : $"{text}\nAudit unavailable: the last audit write failed ({_auditError}); queries still run but are not logged. See server stderr.\n";
 }
 
 public sealed class QueryRejectedException : Exception

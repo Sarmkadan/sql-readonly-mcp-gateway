@@ -18,7 +18,7 @@ builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
 
 var policies = new PolicyProvider(policyPath);
 builder.Services.AddSingleton(policies);
-builder.Services.AddSingleton(SqliteAuditSink.Create(policies.Current.Audit));
+builder.Services.AddSingleton<IAuditSink>(new ReloadingAuditSink(policies));
 builder.Services.AddSingleton<GatewayService>();
 builder.Services
     .AddMcpServer()
