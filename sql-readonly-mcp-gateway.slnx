@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/sql-readonly-mcp-gateway/">
+    <Project Path="src/sql-readonly-mcp-gateway/SqlReadonlyMcpGateway.csproj" />
+  </Folder>
+  <Folder Name="/tests/" />
+  <Folder Name="/tests/sql-readonly-mcp-gateway.Tests/">
+    <Project Path="tests/sql-readonly-mcp-gateway.Tests/SqlReadonlyMcpGateway.Tests.csproj" />
+  </Folder>
+</Solution>

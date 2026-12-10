@@ -1,0 +1,165 @@
+namespace SqlReadonlyMcpGateway;
+
+/// <summary>
+/// SQL dialects supported by the gateway.
+/// </summary>
+public enum SqlDialect
+{
+    Sqlite,
+    Postgres,
+    SqlServer,
+}
+
+/// <summary>
+/// The enforcement policy loaded from YAML: what may be read, and how much.
+/// </summary>
+public sealed class SqlPolicy
+{
+    public SqlDialect Dialect { get; set; } = SqlDialect.Sqlite;
+
+    public string? ConnectionString { get; set; }
+
+    /// <summary>Name of an environment variable holding the connection string; takes precedence when set.</summary>
+    public string? ConnectionStringEnv { get; set; }
+
+    public int MaxRows { get; set; } = 200;
+
+    public int TimeoutSeconds { get; set; } = 15;
+
+    /// <summary>Maximum planner cost reported by EXPLAIN; 0 disables the check.</summary>
+    public double MaxCost { get; set; }
+
+    /// <summary>Approximate token budget for a single tool response.</summary>
+    public int TokenBudget { get; set; } = 4000;
+
+    public string MaskValue { get; set; } = "***";
+
+    /// <summary>Additional function names to deny on top of the built-in denylist.</summary>
+    public List<string> DeniedFunctions { get; set; } = [];
+
+    public List<SchemaRule> Schemas { get; set; } = [];
+
+    public AuditOptions Audit { get; set; } = new();
+
+    public string ResolveConnectionString()
+    {
+        if (!string.IsNullOrWhiteSpace(ConnectionStringEnv))
+        {
+            var fromEnv = Environment.GetEnvironmentVariable(ConnectionStringEnv);
+            if (!string.IsNullOrWhiteSpace(fromEnv))
+            {
+                return fromEnv;
+            }
+        }
+
+        return !string.IsNullOrWhiteSpace(ConnectionString)
+            ? ConnectionString
+            : throw new InvalidOperationException("Policy does not define a connection string.");
+    }
+
+    public string DefaultSchema => Dialect switch
+    {
+        SqlDialect.Postgres => "public",
+        SqlDialect.SqlServer => "dbo",
+        _ => "main",
+    };
+
+    /// <summary>Finds the table rule for a possibly unqualified table name, or null if it is not allowed.</summary>
+    public TableRule? FindTable(string? schema, string table)
+    {
+        var schemaName = string.IsNullOrEmpty(schema) ? DefaultSchema : schema;
+        var schemaRule = Schemas.FirstOrDefault(s => Eq(s.Name, schemaName));
+        return schemaRule?.Tables.FirstOrDefault(t => Eq(t.Name, table));
+    }
+
+    public bool IsSchemaAllowed(string schema) => Schemas.Any(s => Eq(s.Name, schema));
+
+    /// <summary>Validates internal consistency and throws with a readable message on error.</summary>
+    public void Validate()
+    {
+        if (MaxRows <= 0)
+        {
+            throw new InvalidOperationException("maxRows must be positive.");
+        }
+
+        if (TimeoutSeconds <= 0)
+        {
+            throw new InvalidOperationException("timeoutSeconds must be positive.");
+        }
+
+        if (TokenBudget < 100)
+        {
+            throw new InvalidOperationException("tokenBudget must be at least 100.");
+        }
+
+        if (MaxCost < 0)
+        {
+            throw new InvalidOperationException("maxCost cannot be negative.");
+        }
+
+        foreach (var schema in Schemas)
+        {
+            if (string.IsNullOrWhiteSpace(schema.Name))
+            {
+                throw new InvalidOperationException("Every schema needs a name.");
+            }
+
+            foreach (var table in schema.Tables)
+            {
+                if (string.IsNullOrWhiteSpace(table.Name))
+                {
+                    throw new InvalidOperationException($"Schema '{schema.Name}' has a table without a name.");
+                }
+
+                foreach (var masked in table.Masked)
+                {
+                    if (table.Columns.Count > 0 && !table.Columns.Any(c => Eq(c, masked)))
+                    {
+                        throw new InvalidOperationException(
+                            $"Masked column '{masked}' on '{schema.Name}.{table.Name}' is not in its column allowlist.");
+                    }
+                }
+            }
+        }
+    }
+
+    internal static bool Eq(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+}
+
+public sealed class SchemaRule
+{
+    public string Name { get; set; } = "";
+
+    public List<TableRule> Tables { get; set; } = [];
+}
+
+public sealed class TableRule
+{
+    public string Name { get; set; } = "";
+
+    /// <summary>Allowed columns; empty means every column is allowed.</summary>
+    public List<string> Columns { get; set; } = [];
+
+    /// <summary>Columns whose values are replaced after the query runs.</summary>
+    public List<string> Masked { get; set; } = [];
+
+    public bool IsColumnAllowed(string column) => Columns.Count == 0 || Columns.Any(c => SqlPolicy.Eq(c, column));
+
+    public bool IsMasked(string column) => Masked.Any(c => SqlPolicy.Eq(c, column));
+
+    public bool HasColumnAllowlist => Columns.Count > 0;
+}
+
+public enum AuditKind
+{
+    None,
+    Jsonl,
+    Sqlite,
+}
+
+public sealed class AuditOptions
+{
+    public AuditKind Kind { get; set; } = AuditKind.Jsonl;
+
+    public string Path { get; set; } = "audit.jsonl";
+}
