@@ -26,7 +26,7 @@ Handing an agent a connection string means trusting every query it writes. Explo
   checked against `EXPLAIN` before the query runs.
 - **Token-budgeted output**: markdown or CSV that notes when it truncates. CSV cells are protected
   against formula injection.
-- **Audit**: every call is logged as allowed, rejected or error, to JSONL or SQLite.
+- **Audit**: every call is logged as allowed, rejected, error or cancelled (the client cancelled the request), to JSONL or SQLite.
 
 ## Tools
 

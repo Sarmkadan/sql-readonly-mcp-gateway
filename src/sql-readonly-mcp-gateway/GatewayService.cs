@@ -188,21 +188,31 @@ public sealed class GatewayService : IDisposable
             var verdict = StatementGuard.Check(sql, policy, catalog);
             if (!verdict.Allowed)
             {
-                return await RejectAsync(tool, sql, verdict.Reason!, sw, cancellationToken).ConfigureAwait(false);
+                return await RejectAsync(tool, sql, verdict.Reason!, sw, CancellationToken.None).ConfigureAwait(false);
             }
 
             var result = await RunCheckedAsync(sql, policy, catalog, verdict, maxRows, cancellationToken).ConfigureAwait(false);
-            await AuditAsync(tool, sql, "ok", null, result.Rows.Count, sw, cancellationToken).ConfigureAwait(false);
+            await AuditAsync(tool, sql, "ok", null, result.Rows.Count, sw, CancellationToken.None).ConfigureAwait(false);
             return ResultShaper.Shape(result, format, policy.TokenBudget);
         }
         catch (QueryRejectedException ex)
         {
-            return await RejectAsync(tool, sql, ex.Message, sw, cancellationToken).ConfigureAwait(false);
+            return await RejectAsync(tool, sql, ex.Message, sw, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is DbException or TimeoutException or InvalidOperationException)
         {
-            await AuditAsync(tool, sql, "error", ex.Message, 0, sw, cancellationToken).ConfigureAwait(false);
+            await AuditAsync(tool, sql, "error", ex.Message, 0, sw, CancellationToken.None).ConfigureAwait(false);
             return $"Error: {ex.Message}";
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await AuditAsync(tool, sql, "cancelled", "Cancelled by the client.", 0, sw, CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            await AuditAsync(tool, sql, "error", $"{ex.GetType().Name}: {ex.Message}", 0, sw, CancellationToken.None).ConfigureAwait(false);
+            return $"Error: the query failed unexpectedly ({ex.GetType().Name}).";
         }
     }
 
