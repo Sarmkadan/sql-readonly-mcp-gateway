@@ -106,6 +106,24 @@ dotnet test
 The tests run offline against temporary SQLite files. They include an adversarial corpus of injection
 and bypass attempts for all three dialects.
 
+### Integration tests (PostgreSQL and SQL Server)
+
+`tests/sql-readonly-mcp-gateway.IntegrationTests` runs the PostgreSQL and SQL Server adapters against real servers.
+Each test is skipped unless its environment variable holds a connection string:
+
+- `SQLGW_PG`: PostgreSQL, e.g. `Host=127.0.0.1;Port=5432;Username=<user>;Password=<password>;Database=<database>`
+- `SQLGW_MSSQL`: SQL Server, e.g. `Server=127.0.0.1,1433;Database=<database>;User Id=<user>;Password=<password>;TrustServerCertificate=True`
+
+```bash
+SQLGW_PG='Host=127.0.0.1;Port=5432;Username=<user>;Password=<password>;Database=<database>' \
+SQLGW_MSSQL='Server=127.0.0.1,1433;Database=<database>;User Id=<user>;Password=<password>;TrustServerCertificate=True' \
+dotnet test tests/sql-readonly-mcp-gateway.IntegrationTests
+```
+
+Point them at a disposable database. Each test creates its own schema and drops it afterwards, so the login needs
+rights to create schemas and tables. Run the servers in throwaway containers bound to localhost, for example
+`docker run --rm -p 127.0.0.1:5432:5432 ...`, and never against a shared server.
+
 ## Roadmap
 
 - v0.2: per-tool rate limits and per-client policies; parameterised queries; integration tests against

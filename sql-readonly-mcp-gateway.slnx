@@ -7,4 +7,7 @@
   <Folder Name="/tests/sql-readonly-mcp-gateway.Tests/">
     <Project Path="tests/sql-readonly-mcp-gateway.Tests/SqlReadonlyMcpGateway.Tests.csproj" />
   </Folder>
+  <Folder Name="/tests/sql-readonly-mcp-gateway.IntegrationTests/">
+    <Project Path="tests/sql-readonly-mcp-gateway.IntegrationTests/SqlReadonlyMcpGateway.IntegrationTests.csproj" />
+  </Folder>
 </Solution>
