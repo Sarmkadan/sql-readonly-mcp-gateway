@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Globalization;
 using System.Text;
 
@@ -19,6 +20,8 @@ public sealed record QueryResult(IReadOnlyList<string> Columns, IReadOnlyList<ob
 public static class ResultShaper
 {
     public const int MaxCellLength = 200;
+
+    private const int MaxArrayDepth = 3;
 
     public static int EstimateTokens(string text) => (text.Length + 3) / 4;
 
@@ -78,15 +81,108 @@ public static class ResultShaper
 
     internal static string Render(object? value)
     {
-        var text = value switch
+        var sb = new StringBuilder();
+        AppendValue(sb, value, 0);
+        return Clip(sb.ToString());
+    }
+
+    private static void AppendValue(StringBuilder sb, object? value, int depth)
+    {
+        switch (value)
         {
-            null or DBNull => "NULL",
-            byte[] bytes => $"<{bytes.Length} bytes>",
-            DateTime dt => dt.ToString("O", CultureInfo.InvariantCulture),
-            IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
-            _ => value.ToString() ?? "",
-        };
-        return text.Length > MaxCellLength ? string.Concat(text.AsSpan(0, MaxCellLength), "...") : text;
+            case null or DBNull:
+                sb.Append("NULL");
+                break;
+            case string s:
+                sb.Append(s);
+                break;
+            case byte[] bytes:
+                sb.Append(bytes.Length is >= 1 and <= 32 ? "0x" + Convert.ToHexString(bytes) : $"<{bytes.Length} bytes>");
+                break;
+            case bool b:
+                sb.Append(b ? "true" : "false");
+                break;
+            case DateTime dt:
+                sb.Append(dt.ToString("O", CultureInfo.InvariantCulture));
+                break;
+            case DateTimeOffset dto:
+                sb.Append(dto.ToString("O", CultureInfo.InvariantCulture));
+                break;
+            case DateOnly date:
+                sb.Append(date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                break;
+            case TimeOnly time:
+                sb.Append(FormatTimeOnly(time));
+                break;
+            case TimeSpan span:
+                sb.Append(span.ToString("c", CultureInfo.InvariantCulture));
+                break;
+            case Guid guid:
+                sb.Append(guid.ToString("D", CultureInfo.InvariantCulture));
+                break;
+            case IFormattable f:
+                sb.Append(f.ToString(null, CultureInfo.InvariantCulture));
+                break;
+            case IEnumerable items:
+                AppendCollection(sb, items, depth);
+                break;
+            default:
+                sb.Append(value.ToString() ?? "");
+                break;
+        }
+    }
+
+    private static void AppendCollection(StringBuilder sb, IEnumerable items, int depth)
+    {
+        if (depth >= MaxArrayDepth)
+        {
+            sb.Append("[...]");
+            return;
+        }
+
+        sb.Append('[');
+        var first = true;
+        foreach (var item in items)
+        {
+            // Stop once the cell is already over the clip length so huge or endless sources are not fully enumerated.
+            if (sb.Length > MaxCellLength)
+            {
+                break;
+            }
+
+            if (!first)
+            {
+                sb.Append(", ");
+            }
+
+            first = false;
+            AppendValue(sb, item, depth + 1);
+        }
+
+        sb.Append(']');
+    }
+
+    private static string FormatTimeOnly(TimeOnly time)
+    {
+        var text = time.ToString("HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture);
+        return text.EndsWith('.') ? text[..^1] : text;
+    }
+
+    private static string Clip(string text)
+    {
+        if (text.Length <= MaxCellLength)
+        {
+            return text;
+        }
+
+        var cut = MaxCellLength;
+        // Do not keep a high surrogate whose low half would be cut off.
+        if (char.IsHighSurrogate(text[cut - 1]))
+        {
+            cut--;
+        }
+
+        return string.Concat(text.AsSpan(0, cut), "...");
     }
 
     private static string EscapeMarkdown(string text) =>
