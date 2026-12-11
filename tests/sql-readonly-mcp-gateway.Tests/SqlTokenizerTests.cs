@@ -33,6 +33,44 @@ public class SqlTokenizerTests
         Assert.Equal("we\"ird", token.Text);
     }
 
+    [Fact]
+    public void Number_does_not_swallow_following_keyword()
+    {
+        var tokens = SqlTokenizer.Tokenize("SELECT k,1FROM secrets", SqlDialect.SqlServer);
+        Assert.Equal(["SELECT", "k", ",", "1", "FROM", "secrets"], tokens.Select(t => t.Text));
+    }
+
+    [Theory]
+    [InlineData("1e5")]
+    [InlineData("1.5e-3")]
+    [InlineData("0x1F")]
+    [InlineData(".5")]
+    [InlineData("42")]
+    public void Numeric_literals_are_single_tokens(string literal)
+    {
+        var token = Assert.Single(SqlTokenizer.Tokenize(literal, SqlDialect.SqlServer));
+        Assert.Equal(SqlTokenKind.Number, token.Kind);
+        Assert.Equal(literal, token.Text);
+    }
+
+    [Theory]
+    [InlineData("?")]
+    [InlineData("?12")]
+    [InlineData("$name")]
+    public void Sqlite_placeholders_are_parameters(string placeholder)
+    {
+        var token = Assert.Single(SqlTokenizer.Tokenize(placeholder, SqlDialect.Sqlite));
+        Assert.Equal(SqlTokenKind.Parameter, token.Kind);
+        Assert.Equal(placeholder, token.Text);
+    }
+
+    [Fact]
+    public void Postgres_question_mark_stays_symbol()
+    {
+        var token = Assert.Single(SqlTokenizer.Tokenize("?", SqlDialect.Postgres));
+        Assert.Equal(SqlTokenKind.Symbol, token.Kind);
+    }
+
     [Theory]
     [InlineData("SELECT 'abc")]
     [InlineData("SELECT \"abc")]

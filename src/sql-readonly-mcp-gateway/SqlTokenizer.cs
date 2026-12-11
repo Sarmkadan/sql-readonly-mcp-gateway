@@ -100,11 +100,7 @@ public static class SqlTokenizer
 
             if (char.IsDigit(c) || c == '.' && char.IsDigit(Peek(sql, i + 1)))
             {
-                while (i < sql.Length && (char.IsLetterOrDigit(sql[i]) || sql[i] == '.'))
-                {
-                    i++;
-                }
-
+                i = ReadNumber(sql, i);
                 tokens.Add(new SqlToken(SqlTokenKind.Number, sql[start..i], start));
                 continue;
             }
@@ -170,6 +166,30 @@ public static class SqlTokenizer
                         continue;
                     }
 
+                case '?' when dialect == SqlDialect.Sqlite:
+                    {
+                        i++;
+                        while (i < sql.Length && char.IsDigit(sql[i]))
+                        {
+                            i++;
+                        }
+
+                        tokens.Add(new SqlToken(SqlTokenKind.Parameter, sql[start..i], start));
+                        continue;
+                    }
+
+                case '$' when dialect == SqlDialect.Sqlite && (char.IsLetter(Peek(sql, i + 1)) || Peek(sql, i + 1) == '_'):
+                    {
+                        i++;
+                        while (i < sql.Length && (char.IsLetterOrDigit(sql[i]) || sql[i] == '_'))
+                        {
+                            i++;
+                        }
+
+                        tokens.Add(new SqlToken(SqlTokenKind.Parameter, sql[start..i], start));
+                        continue;
+                    }
+
                 default:
                     break;
             }
@@ -192,6 +212,59 @@ public static class SqlTokenizer
     private static char Peek(string s, int i) => i >= 0 && i < s.Length ? s[i] : '\0';
 
     private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_' || c == '$' || c == '#';
+
+    /// <summary>
+    /// Reads a numeric literal starting at <paramref name="i"/> and returns the index just past it. Accepts digits,
+    /// an optional fraction, an optional exponent (sign only when a digit follows) or a hex literal beginning with 0x.
+    /// Any other letter is left for the next token, so <c>1FROM</c> lexes as <c>1</c> followed by the word <c>FROM</c>.
+    /// </summary>
+    private static int ReadNumber(string sql, int i)
+    {
+        if (sql[i] == '0' && Peek(sql, i + 1) is ('x' or 'X') && Uri.IsHexDigit(Peek(sql, i + 2)))
+        {
+            i += 2;
+            while (i < sql.Length && Uri.IsHexDigit(sql[i]))
+            {
+                i++;
+            }
+
+            return i;
+        }
+
+        while (i < sql.Length && char.IsDigit(sql[i]))
+        {
+            i++;
+        }
+
+        if (Peek(sql, i) == '.' && char.IsDigit(Peek(sql, i + 1)))
+        {
+            i++;
+            while (i < sql.Length && char.IsDigit(sql[i]))
+            {
+                i++;
+            }
+        }
+
+        if (Peek(sql, i) is ('e' or 'E'))
+        {
+            var exponent = i + 1;
+            if (Peek(sql, exponent) is ('+' or '-'))
+            {
+                exponent++;
+            }
+
+            if (char.IsDigit(Peek(sql, exponent)))
+            {
+                i = exponent;
+                while (i < sql.Length && char.IsDigit(sql[i]))
+                {
+                    i++;
+                }
+            }
+        }
+
+        return i;
+    }
 
     /// <summary>
     /// Decodes the body of a U&amp;'...' or U&amp;"..." literal using the default escape character backslash:

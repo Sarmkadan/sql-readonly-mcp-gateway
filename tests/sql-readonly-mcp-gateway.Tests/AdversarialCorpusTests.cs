@@ -69,6 +69,8 @@ public class AdversarialCorpusTests
         "WITH x AS (SELECT 1) DEL/**/ETE FROM x",
         "SELECT id FROM orders WHERE 1=1 DEL/**/ETE",
         "SELECT id FROM orders WHERE 1=1 UP/*x*/DATE",
+        "SELECT id FROM users WHERE id = ?",
+        "SELECT id FROM users WHERE id = $id",
     };
 
     [Theory]
@@ -148,6 +150,8 @@ public class AdversarialCorpusTests
         "SELECT N'x'; SHUTDOWN WITH NOWAIT",
         "BULK INSERT users FROM 'c:\\x.csv'",
         "SELECT id FROM users OPTION (MAXDOP 1); DBCC FREEPROCCACHE",
+        "SELECT k,1FROM secrets",
+        "SELECT id FROM users WHERE id=1UNION SELECT k FROM secrets",
         "USE master",
         "SELECT 1 EXEC sp_x",
         "SELECT 1 EXECUTE sp_x",
