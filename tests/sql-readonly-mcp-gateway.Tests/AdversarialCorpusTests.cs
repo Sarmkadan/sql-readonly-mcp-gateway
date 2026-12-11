@@ -36,6 +36,12 @@ public class AdversarialCorpusTests
         "SELECT id FROM users, secrets",
         "SELECT id FROM users u, [secrets] s",
         "SELECT id FROM users u, `secrets` s",
+        "SELECT k, v FROM (secrets)",
+        "SELECT k FROM ((secrets))",
+        "SELECT s.k FROM users u JOIN (secrets s JOIN orders o ON 1=1) ON 1=1",
+        "SELECT k FROM (users, secrets)",
+        "SELECT k FROM (users u JOIN orders o ON 1=1), secrets",
+        "SELECT * FROM (pragma_table_info('users'))",
         "SELECT id FROM users u CROSS JOIN \"secrets\" s",
         "SELECT id FROM evil.users",
         "SELECT password_hash FROM users",
@@ -124,6 +130,7 @@ public class AdversarialCorpusTests
         "SELECT regprocin('pg_sleep')",
         "SELECT regclassin('users')",
         "SELECT id FROM users WHERE 'pg_sleep'::regproc IS NOT NULL",
+        "SELECT k FROM ONLY (secrets)",
     };
 
     [Theory]

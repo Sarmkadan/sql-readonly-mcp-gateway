@@ -323,9 +323,15 @@ public static class StatementGuard
         return tokens.Count - 1;
     }
 
-    private static string? ParseTableList(List<SqlToken> tokens, int j, bool single, List<TableRef> refs)
+    /// <summary>Deepest allowed nesting of parenthesised table lists in FROM/JOIN before the guard gives up.</summary>
+    private const int MaxFromNesting = 32;
+
+    private static string? ParseTableList(List<SqlToken> tokens, int j, bool single, List<TableRef> refs) =>
+        ParseTableList(tokens, j, single, refs, tokens.Count, nesting: 0);
+
+    private static string? ParseTableList(List<SqlToken> tokens, int j, bool single, List<TableRef> refs, int end, int nesting)
     {
-        while (j < tokens.Count)
+        while (j < end)
         {
             if (tokens[j].IsWord("LATERAL") || tokens[j].IsWord("ONLY"))
             {
@@ -335,19 +341,36 @@ public static class StatementGuard
 
             if (tokens[j].IsSymbol("("))
             {
-                j = MatchParen(tokens, j) + 1;
+                var close = MatchParen(tokens, j);
+                var inner = j + 1 < tokens.Count ? tokens[j + 1] : default;
+                if (!(inner.IsWord("SELECT") || inner.IsWord("WITH") || inner.IsWord("VALUES")))
+                {
+                    // Parenthesised table or join, e.g. FROM (users, secrets): its tables are real references.
+                    if (nesting >= MaxFromNesting)
+                    {
+                        return "FROM clause is nested too deeply.";
+                    }
+
+                    var error = ParseTableList(tokens, j + 1, single: false, refs, close, nesting + 1);
+                    if (error is not null)
+                    {
+                        return error;
+                    }
+                }
+
+                j = close + 1;
             }
             else if (tokens[j].IsIdentifier)
             {
                 var parts = new List<string> { tokens[j].Text };
                 j++;
-                while (j + 1 < tokens.Count && tokens[j].IsSymbol(".") && tokens[j + 1].IsIdentifier)
+                while (j + 1 < end && tokens[j].IsSymbol(".") && tokens[j + 1].IsIdentifier)
                 {
                     parts.Add(tokens[j + 1].Text);
                     j += 2;
                 }
 
-                if (j < tokens.Count && tokens[j].IsSymbol("("))
+                if (j < end && tokens[j].IsSymbol("("))
                 {
                     return $"Table-valued function '{string.Join('.', parts)}' is not allowed in FROM.";
                 }
@@ -364,21 +387,21 @@ public static class StatementGuard
                 return null;
             }
 
-            if (j < tokens.Count && tokens[j].IsWord("AS"))
+            if (j < end && tokens[j].IsWord("AS"))
             {
                 j++;
             }
 
-            if (j < tokens.Count && tokens[j].IsIdentifier && !(tokens[j].Kind == SqlTokenKind.Word && ClauseKeywords.Contains(tokens[j].Text)))
+            if (j < end && tokens[j].IsIdentifier && !(tokens[j].Kind == SqlTokenKind.Word && ClauseKeywords.Contains(tokens[j].Text)))
             {
                 j++;
-                if (j < tokens.Count && tokens[j].IsSymbol("("))
+                if (j < end && tokens[j].IsSymbol("("))
                 {
                     j = MatchParen(tokens, j) + 1;
                 }
             }
 
-            if (single || j >= tokens.Count || !tokens[j].IsSymbol(","))
+            if (single || j >= end || !tokens[j].IsSymbol(","))
             {
                 return null;
             }

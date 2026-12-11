@@ -53,6 +53,20 @@ public sealed class GatewayServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Parenthesised_table_cannot_reach_unlisted_table()
+    {
+        var (policies, service, audit) = _db.CreateService();
+        using (policies)
+        using (service)
+        using (audit)
+        {
+            var text = await service.RunQueryAsync("SELECT k, v FROM (secrets)");
+            Assert.StartsWith("Rejected:", text);
+            Assert.DoesNotContain("top-secret", text);
+        }
+    }
+
+    [Fact]
     public async Task Successful_query_is_audited_with_row_count()
     {
         var (policies, service, audit) = _db.CreateService();

@@ -61,6 +61,30 @@ public class StatementGuardTests
     }
 
     [Fact]
+    public void Parenthesised_join_reports_all_tables()
+    {
+        var result = StatementGuard.Check("SELECT u.id FROM (users u JOIN orders o ON o.user_id = u.id)", Policy(), Catalog());
+        Assert.True(result.Allowed, result.Reason);
+        Assert.Equal(["users", "orders"], result.Tables.Select(t => t.Table));
+    }
+
+    [Fact]
+    public void Derived_table_in_parentheses_still_allowed()
+    {
+        var result = StatementGuard.Check("SELECT d.id FROM (SELECT id FROM orders) d", Policy(), Catalog());
+        Assert.True(result.Allowed, result.Reason);
+    }
+
+    [Fact]
+    public void Deeply_nested_from_is_rejected_without_crash()
+    {
+        var sql = "SELECT id FROM " + new string('(', 100) + "users" + new string(')', 100);
+        var result = StatementGuard.Check(sql, Policy(), Catalog());
+        Assert.False(result.Allowed);
+        Assert.Contains("nested", result.Reason);
+    }
+
+    [Fact]
     public void Rejects_denied_column_even_without_star()
     {
         var result = StatementGuard.Check("SELECT id, password_hash FROM users", Policy(), Catalog());
