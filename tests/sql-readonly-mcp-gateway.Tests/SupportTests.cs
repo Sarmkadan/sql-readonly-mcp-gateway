@@ -171,6 +171,14 @@ public sealed class SupportTests : IDisposable
     }
 
     [Fact]
+    public void Postgres_session_sets_timeout_and_default_schema_search_path()
+    {
+        var sql = PostgresDialectAdapter.BuildSessionSql(15, "app");
+        Assert.Contains("search_path = \"app\"", sql);
+        Assert.Contains("statement_timeout = 15000", sql);
+    }
+
+    [Fact]
     public void Sample_queries_quote_identifiers_per_dialect()
     {
         Assert.Equal("SELECT TOP 5 [a]]b] FROM [dbo].[t]", new SqlServerDialectAdapter().BuildSampleQuery("dbo", "t", ["a]b"], 5));

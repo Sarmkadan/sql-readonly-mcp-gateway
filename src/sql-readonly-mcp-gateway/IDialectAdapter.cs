@@ -83,9 +83,9 @@ public sealed class ReadOnlySession : IAsyncDisposable
         await Connection.DisposeAsync().ConfigureAwait(false);
     }
 
-    public static IDialectAdapter AdapterFor(SqlDialect dialect) => dialect switch
+    public static IDialectAdapter AdapterFor(SqlDialect dialect, string defaultSchema = "public") => dialect switch
     {
-        SqlDialect.Postgres => new PostgresDialectAdapter(),
+        SqlDialect.Postgres => new PostgresDialectAdapter(defaultSchema),
         SqlDialect.SqlServer => new SqlServerDialectAdapter(),
         _ => new SqliteDialectAdapter(),
     };

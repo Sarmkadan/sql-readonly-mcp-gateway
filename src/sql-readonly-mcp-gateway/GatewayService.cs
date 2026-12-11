@@ -14,7 +14,7 @@ public sealed class GatewayService : IDisposable
 {
     private readonly PolicyProvider _policies;
     private readonly IAuditSink _audit;
-    private readonly Func<SqlDialect, IDialectAdapter> _adapterFactory;
+    private readonly Func<SqlPolicy, IDialectAdapter> _adapterFactory;
     private readonly SemaphoreSlim _catalogGate = new(1, 1);
     private CatalogEntry? _catalogEntry;
     private volatile string? _auditError;
@@ -23,7 +23,9 @@ public sealed class GatewayService : IDisposable
     {
         _policies = policies;
         _audit = audit;
-        _adapterFactory = d => new SanitizingDialectAdapter((adapterFactory ?? ReadOnlySession.AdapterFor)(d), Diagnostics);
+        _adapterFactory = p => new SanitizingDialectAdapter(
+            adapterFactory?.Invoke(p.Dialect) ?? ReadOnlySession.AdapterFor(p.Dialect, p.DefaultSchema),
+            Diagnostics);
     }
 
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
@@ -78,7 +80,7 @@ public sealed class GatewayService : IDisposable
         }
 
         var limit = Math.Clamp(rows, 1, policy.MaxRows);
-        var sql = _adapterFactory(policy.Dialect).BuildSampleQuery(schema, name, columns, limit);
+        var sql = _adapterFactory(policy).BuildSampleQuery(schema, name, columns, limit);
         return await ExecuteAsync("sample_rows", sql, policy, ResultFormat.Markdown, limit, cancellationToken).ConfigureAwait(false);
     }
 
@@ -95,7 +97,7 @@ public sealed class GatewayService : IDisposable
                 return await RejectAsync("explain_query", sql, verdict.Reason!, sw, cancellationToken).ConfigureAwait(false);
             }
 
-            var adapter = _adapterFactory(policy.Dialect);
+            var adapter = _adapterFactory(policy);
             await using var session = await adapter.OpenReadOnlyAsync(policy.ResolveConnectionString(), policy.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
             var plan = await adapter.ExplainAsync(session, sql, cancellationToken).ConfigureAwait(false);
             await AuditAsync("explain_query", sql, "ok", null, 0, sw, CancellationToken.None).ConfigureAwait(false);
@@ -355,7 +357,7 @@ public sealed class GatewayService : IDisposable
 
     private async Task<QueryResult> RunCheckedAsync(string sql, SqlPolicy policy, SchemaCatalog catalog, GuardResult verdict, int maxRows, CancellationToken cancellationToken)
     {
-        var adapter = _adapterFactory(policy.Dialect);
+        var adapter = _adapterFactory(policy);
         await using var session = await adapter.OpenReadOnlyAsync(policy.ResolveConnectionString(), policy.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
         var executed = PushDownLimit(adapter, sql, policy, catalog, maxRows);
         if (policy.MaxCost > 0)
@@ -467,7 +469,7 @@ public sealed class GatewayService : IDisposable
             }
 
             var loadedAt = Clock.GetTimestamp();
-            var adapter = _adapterFactory(policy.Dialect);
+            var adapter = _adapterFactory(policy);
             await using var session = await adapter.OpenReadOnlyAsync(policy.ResolveConnectionString(), policy.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
             var catalog = new SchemaCatalog(await adapter.LoadCatalogAsync(session, cancellationToken).ConfigureAwait(false));
             Volatile.Write(ref _catalogEntry, new CatalogEntry(policy, catalog, loadedAt));

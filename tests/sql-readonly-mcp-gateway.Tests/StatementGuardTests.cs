@@ -166,13 +166,43 @@ public class StatementGuardTests
     }
 
     [Theory]
+    [InlineData("SELECT id FROM users")]
+    [InlineData("SELECT u.id FROM users u JOIN orders o ON o.user_id = u.id")]
+    public void SqlServer_rejects_unqualified_table_names(string sql)
+    {
+        var result = StatementGuard.Check(sql, Policy(SqlDialect.SqlServer), Catalog("dbo"));
+        Assert.False(result.Allowed);
+        Assert.Equal("SQL Server requires schema-qualified table names (for example dbo.users).", result.Reason);
+    }
+
+    [Theory]
+    [InlineData("SELECT id FROM dbo.users")]
+    [InlineData("WITH u AS (SELECT id FROM dbo.users) SELECT id FROM u")]
+    public void SqlServer_allows_qualified_and_cte_names(string sql)
+    {
+        var result = StatementGuard.Check(sql, Policy(SqlDialect.SqlServer), Catalog("dbo"));
+        Assert.True(result.Allowed, result.Reason);
+    }
+
+    [Theory]
+    [InlineData(SqlDialect.Sqlite, "SELECT id FROM users")]
+    [InlineData(SqlDialect.Postgres, "SELECT id FROM users")]
+    public void Unqualified_names_stay_allowed_outside_sql_server(SqlDialect dialect, string sql)
+    {
+        var schema = dialect == SqlDialect.Postgres ? "public" : "main";
+        var result = StatementGuard.Check(sql, Policy(dialect), Catalog(schema));
+        Assert.True(result.Allowed, result.Reason);
+    }
+
+    [Theory]
     [InlineData(SqlDialect.Sqlite)]
     [InlineData(SqlDialect.Postgres)]
     [InlineData(SqlDialect.SqlServer)]
     public void Replace_function_is_allowed(SqlDialect dialect)
     {
         var schema = dialect == SqlDialect.Postgres ? "public" : dialect == SqlDialect.SqlServer ? "dbo" : "main";
-        var result = StatementGuard.Check("SELECT replace(name, 'a', 'b') AS n FROM users", Policy(dialect), Catalog(schema));
+        var table = dialect == SqlDialect.SqlServer ? "dbo.users" : "users";
+        var result = StatementGuard.Check($"SELECT replace(name, 'a', 'b') AS n FROM {table}", Policy(dialect), Catalog(schema));
         Assert.True(result.Allowed, result.Reason);
     }
 

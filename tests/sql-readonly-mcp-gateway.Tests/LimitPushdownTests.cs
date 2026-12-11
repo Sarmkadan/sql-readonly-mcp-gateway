@@ -51,7 +51,7 @@ public sealed class LimitPushdownTests : IDisposable
     [Theory]
     [InlineData(SqlDialect.Sqlite, "SELECT id, total FROM orders WHERE total > 1 ORDER BY total DESC")]
     [InlineData(SqlDialect.Postgres, "SELECT id, total FROM orders WHERE total > 1 ORDER BY total DESC")]
-    [InlineData(SqlDialect.SqlServer, "SELECT id, total FROM orders WHERE total > 1 ORDER BY total DESC")]
+    [InlineData(SqlDialect.SqlServer, "SELECT id, total FROM dbo.orders WHERE total > 1 ORDER BY total DESC")]
     public void Wrapped_statement_still_passes_statement_guard(SqlDialect dialect, string sql)
     {
         var policy = StatementGuardTests.Policy(dialect);

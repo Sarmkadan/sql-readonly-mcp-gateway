@@ -180,6 +180,12 @@ public static class StatementGuard
                 continue;
             }
 
+            // SQL Server resolves an unqualified name through the login's default schema, which the policy cannot see.
+            if (r.Schema is null && policy.Dialect == SqlDialect.SqlServer)
+            {
+                return GuardResult.Reject("SQL Server requires schema-qualified table names (for example dbo.users).");
+            }
+
             var rule = policy.FindTable(r.Schema, r.Table);
             if (rule is null)
             {

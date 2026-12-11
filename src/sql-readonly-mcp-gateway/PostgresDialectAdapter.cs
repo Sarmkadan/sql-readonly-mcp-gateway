@@ -10,6 +10,14 @@ namespace SqlReadonlyMcpGateway;
 /// </summary>
 public sealed class PostgresDialectAdapter : IDialectAdapter
 {
+    private readonly string _defaultSchema;
+
+    /// <param name="defaultSchema">Schema placed on the session search_path, so unqualified names resolve where the policy expects.</param>
+    public PostgresDialectAdapter(string defaultSchema = "public")
+    {
+        _defaultSchema = defaultSchema;
+    }
+
     public SqlDialect Dialect => SqlDialect.Postgres;
 
     public async Task<ReadOnlySession> OpenReadOnlyAsync(string connectionString, int timeoutSeconds, CancellationToken cancellationToken)
@@ -17,10 +25,7 @@ public sealed class PostgresDialectAdapter : IDialectAdapter
         var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         var tx = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        await using (var cmd = new NpgsqlCommand(
-            $"SET TRANSACTION READ ONLY; SET LOCAL statement_timeout = {(timeoutSeconds * 1000).ToString(CultureInfo.InvariantCulture)}; SET LOCAL search_path = public;",
-            connection,
-            tx))
+        await using (var cmd = new NpgsqlCommand(BuildSessionSql(timeoutSeconds, _defaultSchema), connection, tx))
         {
             await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -60,6 +65,9 @@ public sealed class PostgresDialectAdapter : IDialectAdapter
         return new QueryPlan(ParseTotalCost(json), json);
     }
 
+    internal static string BuildSessionSql(int timeoutSeconds, string defaultSchema) =>
+        $"SET TRANSACTION READ ONLY; SET LOCAL statement_timeout = {(timeoutSeconds * 1000).ToString(CultureInfo.InvariantCulture)}; SET LOCAL search_path = {Quote(defaultSchema)};";
+
     internal static double ParseTotalCost(string json)
     {
         try
@@ -75,7 +83,9 @@ public sealed class PostgresDialectAdapter : IDialectAdapter
         }
     }
 
-    public string QuoteIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+    public string QuoteIdentifier(string identifier) => Quote(identifier);
+
+    private static string Quote(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
 
     public string BuildSampleQuery(string schema, string table, IReadOnlyList<string> columns, int rows) =>
         $"SELECT {string.Join(", ", columns.Select(QuoteIdentifier))} FROM {QuoteIdentifier(schema)}.{QuoteIdentifier(table)} LIMIT {rows.ToString(CultureInfo.InvariantCulture)}";

@@ -74,6 +74,7 @@ Policy reference:
 
 ```yaml
 dialect: postgres          # sqlite | postgres | sqlServer
+defaultSchemaName: public  # optional; must name a schema below. Unqualified names resolve here (Postgres search_path). Default: public, dbo or main by dialect. SQL Server rejects unqualified names.
 connectionStringEnv: SHOP_DB
 maxRows: 200
 timeoutSeconds: 15

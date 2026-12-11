@@ -63,12 +63,18 @@ public sealed class SqlPolicy
             : throw new InvalidOperationException("Policy does not define a connection string.");
     }
 
-    public string DefaultSchema => Dialect switch
+    /// <summary>
+    /// Schema that unqualified table names resolve to, and the PostgreSQL search_path. Must name a schema listed in
+    /// <see cref="Schemas"/>. Null keeps the dialect default (public, dbo or main).
+    /// </summary>
+    public string? DefaultSchemaName { get; set; }
+
+    public string DefaultSchema => DefaultSchemaName ?? (Dialect switch
     {
         SqlDialect.Postgres => "public",
         SqlDialect.SqlServer => "dbo",
         _ => "main",
-    };
+    });
 
     /// <summary>Finds the table rule for a possibly unqualified table name, or null if it is not allowed.</summary>
     public TableRule? FindTable(string? schema, string table)
@@ -130,6 +136,11 @@ public sealed class SqlPolicy
         if (MaskValue is null)
         {
             throw new InvalidOperationException("maskValue cannot be null.");
+        }
+
+        if (DefaultSchemaName is not null && !Schemas.Any(s => Eq(s.Name, DefaultSchemaName)))
+        {
+            throw new InvalidOperationException($"defaultSchemaName '{DefaultSchemaName}' must name a schema listed in schemas.");
         }
 
         if (DeniedFunctions.Any(f => string.IsNullOrWhiteSpace(f)))

@@ -118,6 +118,27 @@ public sealed class PolicyProviderTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => PolicyProvider.Parse(yaml));
 
     [Fact]
+    public void Default_schema_name_overrides_dialect_default()
+    {
+        var policy = PolicyProvider.Parse("""
+            dialect: postgres
+            defaultSchemaName: sales
+            schemas:
+              - name: sales
+            """);
+        Assert.Equal("sales", policy.DefaultSchema);
+    }
+
+    [Fact]
+    public void Default_schema_name_must_be_a_listed_schema() =>
+        Assert.Throws<InvalidOperationException>(() => PolicyProvider.Parse("""
+            dialect: postgres
+            defaultSchemaName: nope
+            schemas:
+              - name: sales
+            """));
+
+    [Fact]
     public void Masked_column_outside_allowlist_is_rejected() =>
         Assert.Throws<InvalidOperationException>(() => PolicyProvider.Parse("""
             schemas:
