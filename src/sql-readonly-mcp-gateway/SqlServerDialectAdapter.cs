@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Xml;
 using System.Xml.Linq;
 using Microsoft.Data.SqlClient;
 
@@ -73,18 +74,31 @@ public sealed class SqlServerDialectAdapter : IDialectAdapter
 
     internal static double ParseSubtreeCost(string xml)
     {
+        const string message = "Could not read the query plan cost from SQL Server; the query was not run because maxCost is enabled.";
         if (string.IsNullOrWhiteSpace(xml))
         {
-            return 0;
+            throw new InvalidOperationException(message);
         }
 
-        return XDocument.Parse(xml)
-            .Descendants()
-            .Select(e => e.Attribute("StatementSubTreeCost")?.Value)
-            .Where(v => v is not null)
-            .Select(v => double.Parse(v!, CultureInfo.InvariantCulture))
-            .DefaultIfEmpty(0)
-            .Max();
+        try
+        {
+            var costs = XDocument.Parse(xml)
+                .Descendants()
+                .Select(e => e.Attribute("StatementSubTreeCost")?.Value)
+                .Where(v => v is not null)
+                .Select(v => double.Parse(v!, CultureInfo.InvariantCulture))
+                .ToList();
+            if (costs.Count == 0)
+            {
+                throw new InvalidOperationException(message);
+            }
+
+            return costs.Max();
+        }
+        catch (Exception ex) when (ex is XmlException or FormatException)
+        {
+            throw new InvalidOperationException(message, ex);
+        }
     }
 
     public string QuoteIdentifier(string identifier) => "[" + identifier.Replace("]", "]]", StringComparison.Ordinal) + "]";

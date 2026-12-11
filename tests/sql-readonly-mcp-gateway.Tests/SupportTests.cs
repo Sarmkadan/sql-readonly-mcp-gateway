@@ -131,6 +131,45 @@ public sealed class SupportTests : IDisposable
         Assert.Equal(5, SqliteDialectAdapter.EstimateStepCost("SEARCH orders USING INTEGER PRIMARY KEY (rowid=?)"));
     }
 
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("{}")]
+    [InlineData("not json")]
+    [InlineData("""[{"Plan":{}}]""")]
+    public void Postgres_plan_cost_without_total_cost_fails_closed(string json)
+    {
+        Assert.Throws<InvalidOperationException>(() => PostgresDialectAdapter.ParseTotalCost(json));
+    }
+
+    [Fact]
+    public void Postgres_plan_cost_is_read_invariantly_under_de_DE()
+    {
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("de-DE");
+        try
+        {
+            Assert.Equal(12.5, PostgresDialectAdapter.ParseTotalCost("""[{"Plan":{"Total Cost":12.5}}]"""));
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("<ShowPlanXML/>")]
+    public void SqlServer_plan_cost_without_subtree_cost_fails_closed(string xml)
+    {
+        Assert.Throws<InvalidOperationException>(() => SqlServerDialectAdapter.ParseSubtreeCost(xml));
+    }
+
+    [Fact]
+    public void SqlServer_plan_cost_takes_largest_statement_subtree_cost()
+    {
+        Assert.Equal(7.25, SqlServerDialectAdapter.ParseSubtreeCost("""<ShowPlanXML><Stmt StatementSubTreeCost="0.5"/><Stmt StatementSubTreeCost="7.25"/></ShowPlanXML>"""));
+    }
+
     [Fact]
     public void Sample_queries_quote_identifiers_per_dialect()
     {

@@ -62,8 +62,17 @@ public sealed class PostgresDialectAdapter : IDialectAdapter
 
     internal static double ParseTotalCost(string json)
     {
-        using var doc = JsonDocument.Parse(json);
-        return doc.RootElement[0].GetProperty("Plan").GetProperty("Total Cost").GetDouble();
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement[0].GetProperty("Plan").GetProperty("Total Cost").GetDouble();
+        }
+        catch (Exception ex) when (ex is JsonException or IndexOutOfRangeException or KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            throw new InvalidOperationException(
+                "Could not read the query plan cost from PostgreSQL; the query was not run because maxCost is enabled.",
+                ex);
+        }
     }
 
     public string QuoteIdentifier(string identifier) => "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
