@@ -34,6 +34,28 @@ public class ResultShaperTests
     }
 
     [Fact]
+    public void Csv_neutralises_tab_and_space_prefixed_formulas()
+    {
+        var result = new QueryResult(["v"], [["\t=1+1"], ["  =cmd|' /C calc'!A0"], ["\r=2"], ["@SUM(A1)"], ["-5 apples"]], false, 10);
+        var text = ResultShaper.Shape(result, ResultFormat.Csv, 1000);
+        var expected = "v\n"
+            + "\"'\t=1+1\"\n"
+            + "\"'  =cmd|' /C calc'!A0\"\n"
+            + "\"'\r=2\"\n"
+            + "'@SUM(A1)\n"
+            + "'-5 apples\n";
+        Assert.Equal(expected, text);
+    }
+
+    [Fact]
+    public void Csv_keeps_plain_numbers()
+    {
+        var result = new QueryResult(["v"], [["-5"], ["+1.5e3"], ["-0.25"], [" -5"]], false, 10);
+        var text = ResultShaper.Shape(result, ResultFormat.Csv, 1000);
+        Assert.Equal("v\n-5\n+1.5e3\n-0.25\n\" -5\"\n", text);
+    }
+
+    [Fact]
     public void Markdown_escapes_pipes_and_newlines_and_clips_long_cells()
     {
         var result = new QueryResult(["v"], [["a|b\nc"], [new string('z', 500)]], false, 10);
@@ -41,6 +63,27 @@ public class ResultShaperTests
         Assert.Contains("a\\|b c", text);
         Assert.Contains(new string('z', ResultShaper.MaxCellLength) + "...", text);
         Assert.DoesNotContain(new string('z', ResultShaper.MaxCellLength + 1), text);
+    }
+
+    [Fact]
+    public void Markdown_escapes_backslash_before_pipe()
+    {
+        var text = ResultShaper.Shape(new QueryResult(["v"], [[@"\|"]], false, 10), ResultFormat.Markdown, 1000);
+        Assert.Contains(@"| \\\| |" + "\n", text);
+    }
+
+    [Fact]
+    public void Markdown_replaces_control_and_line_separator_characters()
+    {
+        var text = ResultShaper.Shape(new QueryResult(["v"], [["a\tb\u2028c\u0001d"]], false, 10), ResultFormat.Markdown, 1000);
+        Assert.Contains("| a b c d |\n", text);
+    }
+
+    [Fact]
+    public void Markdown_header_names_are_escaped_too()
+    {
+        var text = ResultShaper.Shape(new QueryResult(["a|b"], [["x"]], false, 10), ResultFormat.Markdown, 1000);
+        Assert.StartsWith("| a\\|b |\n", text);
     }
 
     [Fact]

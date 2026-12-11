@@ -185,19 +185,64 @@ public static class ResultShaper
         return string.Concat(text.AsSpan(0, cut), "...");
     }
 
-    private static string EscapeMarkdown(string text) =>
-        text.Replace("|", "\\|", StringComparison.Ordinal).Replace("\r", "", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal);
+    private static string EscapeMarkdown(string text)
+    {
+        // A backslash is escaped first so that a stored backslash cannot cancel the escape of a following pipe.
+        StringBuilder? sb = null;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            string? replacement = c switch
+            {
+                '\\' => "\\\\",
+                '|' => "\\|",
+                '\r' => string.Empty,
+                '\u2028' or '\u2029' => " ",
+                _ => char.IsControl(c) ? " " : null,
+            };
+            if (replacement is null)
+            {
+                sb?.Append(c);
+                continue;
+            }
+
+            sb ??= new StringBuilder(text.Length + 8).Append(text, 0, i);
+            sb.Append(replacement);
+        }
+
+        return sb is null ? text : sb.ToString();
+    }
 
     private static string EscapeCsv(string text)
     {
-        var needsQuotes = text.AsSpan().IndexOfAny(",\"\n\r") >= 0;
+        var needsQuotes = text.AsSpan().IndexOfAny(",\"\n\r\t") >= 0 || text.StartsWith(' ') || text.EndsWith(' ');
         var escaped = text.Replace("\"", "\"\"", StringComparison.Ordinal);
-        // Neutralise spreadsheet formula injection.
-        if (escaped.Length > 0 && "=+-@".Contains(escaped[0], StringComparison.Ordinal) && !double.TryParse(escaped, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+
+        // Neutralise spreadsheet formula injection. Spreadsheets still evaluate a formula preceded by
+        // whitespace or control characters, so the check looks at the first character after them.
+        var start = 0;
+        while (start < text.Length && IsBlank(text[start]))
+        {
+            start++;
+        }
+
+        var end = text.Length;
+        while (end > start && IsBlank(text[end - 1]))
+        {
+            end--;
+        }
+
+        var formula = start < text.Length
+            && "=+-@".Contains(text[start], StringComparison.Ordinal)
+            && !double.TryParse(text.AsSpan(start, end - start), NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+        var leadingTabOrCr = text.Length > 0 && (text[0] == '\t' || text[0] == '\r');
+        if (formula || leadingTabOrCr)
         {
             escaped = "'" + escaped;
         }
 
         return needsQuotes ? "\"" + escaped + "\"" : escaped;
     }
+
+    private static bool IsBlank(char c) => char.IsWhiteSpace(c) || char.IsControl(c);
 }
