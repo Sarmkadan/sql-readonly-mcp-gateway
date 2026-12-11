@@ -240,4 +240,34 @@ public class StatementGuardTests
         Assert.False(StatementGuard.Check("WITH d(a, b, c) AS (SELECT * FROM orders) SELECT c FROM d", policy, Catalog()).Allowed);
         Assert.True(StatementGuard.Check("SELECT * FROM orders", policy, Catalog()).Allowed);
     }
+
+    [Theory]
+    [InlineData("SELECT u.id FROM users u JOIN orders o ON o.user_id = u.id, secrets")]
+    [InlineData("SELECT u.id FROM users u CROSS JOIN orders o, secrets")]
+    [InlineData("SELECT u.id FROM users u JOIN orders o USING (id), secrets")]
+    [InlineData("SELECT u.id FROM users u JOIN orders o ON o.user_id = u.id, users u2, secrets")]
+    public void Comma_join_after_explicit_join_is_checked(string sql)
+    {
+        var result = StatementGuard.Check(sql, Policy(), Catalog());
+        Assert.False(result.Allowed, $"guard allowed: {sql}");
+        Assert.Contains("Table 'secrets' is not allowed", result.Reason);
+    }
+
+    [Fact]
+    public void Comma_join_after_explicit_join_reports_its_tables()
+    {
+        var result = StatementGuard.Check("SELECT u.id FROM users u JOIN orders o ON o.user_id = u.id, orders o2", Policy(), Catalog());
+        Assert.True(result.Allowed, result.Reason);
+        Assert.Equal(["users", "orders", "orders"], result.Tables.Select(t => t.Table));
+    }
+
+    [Theory]
+    [InlineData("SELECT u.id FROM users u JOIN orders o ON o.user_id IN (1,2,3) WHERE u.id > 1")]
+    [InlineData("SELECT coalesce(a, b) FROM users JOIN orders ON 1=1")]
+    [InlineData("SELECT u.id FROM users u JOIN orders o ON o.user_id = u.id ORDER BY u.id, o.total")]
+    public void Commas_inside_parentheses_or_after_clauses_are_not_table_lists(string sql)
+    {
+        var result = StatementGuard.Check(sql, Policy(), Catalog());
+        Assert.True(result.Allowed, $"{sql}: {result.Reason}");
+    }
 }

@@ -158,6 +158,11 @@ public static class StatementGuard
 
             var before = refs.Count;
             var error = ParseTableList(tokens, i + 1, single: isJoin, refs);
+            if (error is null && isJoin)
+            {
+                error = FindCommaJoinTables(tokens, depth, i, refs);
+            }
+
             if (error is not null)
             {
                 return GuardResult.Reject(error);
@@ -464,6 +469,36 @@ public static class StatementGuard
             }
 
             j++;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Finds a comma join that follows the JOIN or APPLY at token <paramref name="join"/>, as in "a JOIN b ON c, secrets",
+    /// and adds its tables to <paramref name="refs"/>. The scan stops at the first clause keyword at the join's depth
+    /// (ON, USING and AS are part of the join itself); commas inside parentheses are never table lists.
+    /// </summary>
+    private static string? FindCommaJoinTables(List<SqlToken> tokens, int[] depth, int join, List<TableRef> refs)
+    {
+        var d = depth[join];
+        for (var j = join + 1; j < tokens.Count && depth[j] >= d; j++)
+        {
+            if (depth[j] > d)
+            {
+                continue;
+            }
+
+            if (tokens[j].IsSymbol(","))
+            {
+                return ParseTableList(tokens, j + 1, single: false, refs);
+            }
+
+            if (tokens[j].Kind == SqlTokenKind.Word && ClauseKeywords.Contains(tokens[j].Text)
+                && !tokens[j].IsWord("AS") && !tokens[j].IsWord("ON") && !tokens[j].IsWord("USING"))
+            {
+                return null;
+            }
         }
 
         return null;

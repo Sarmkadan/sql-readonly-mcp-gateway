@@ -42,6 +42,7 @@ public class AdversarialCorpusTests
         "SELECT s.k FROM users u JOIN (secrets s JOIN orders o ON 1=1) ON 1=1",
         "SELECT k FROM (users, secrets)",
         "SELECT k FROM (users u JOIN orders o ON 1=1), secrets",
+        "SELECT u.id FROM users u JOIN orders o ON o.user_id = u.id, secrets",
         "SELECT * FROM (pragma_table_info('users'))",
         "SELECT id FROM users u CROSS JOIN \"secrets\" s",
         "SELECT id FROM evil.users",
@@ -142,6 +143,7 @@ public class AdversarialCorpusTests
         "SELECT id FROM users WHERE id IN (TABLE secrets)",
         "WITH x AS (TABLE secrets) SELECT * FROM x",
         "TABLE secrets",
+        "SELECT u.id FROM users u JOIN orders o ON o.user_id = u.id, secrets",
     };
 
     [Theory]
@@ -180,6 +182,7 @@ public class AdversarialCorpusTests
         "SELECT id FROM users REVERT",
         "SELECT id FROM users RECONFIGURE",
         "SELECT id FROM users RAISERROR('x', 16, 1)",
+        "SELECT u.id FROM users u JOIN orders o ON o.user_id = u.id, secrets",
     };
 
     [Theory]
