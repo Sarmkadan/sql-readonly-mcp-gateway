@@ -25,6 +25,11 @@ public sealed class PolicyProviderTests : IDisposable
     [InlineData("timeoutSeconds: -1")]
     [InlineData("maxCost: -5")]
     [InlineData("tokenBudget: 10")]
+    [InlineData("maxCost: .nan")]
+    [InlineData("maxCost: .inf")]
+    [InlineData("maxRows: 100001")]
+    [InlineData("timeoutSeconds: 3601")]
+    [InlineData("tokenBudget: 1000001")]
     public void Invalid_limits_are_rejected(string yaml) =>
         Assert.Throws<InvalidOperationException>(() => PolicyProvider.Parse(yaml));
 
@@ -38,6 +43,55 @@ public sealed class PolicyProviderTests : IDisposable
                     columns: [id]
                     masked: [email]
             """));
+
+    [Fact]
+    public void Empty_collections_are_treated_as_empty()
+    {
+        var policy = PolicyProvider.Parse("schemas:\n  - name: main\n    tables:");
+        Assert.Null(policy.FindTable(null, "users"));
+
+        Assert.Empty(PolicyProvider.Parse("schemas:").Schemas);
+    }
+
+    [Fact]
+    public void Duplicate_table_is_rejected()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => PolicyProvider.Parse("""
+            schemas:
+              - name: main
+                tables:
+                  - name: users
+                  - name: USERS
+            """));
+        Assert.Contains("users", ex.Message);
+    }
+
+    [Fact]
+    public void Duplicate_schema_is_rejected()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => PolicyProvider.Parse("""
+            schemas:
+              - name: main
+              - name: MAIN
+            """));
+        Assert.Contains("main", ex.Message);
+    }
+
+    [Fact]
+    public void Null_mask_value_is_rejected() =>
+        Assert.Throws<InvalidOperationException>(() => PolicyProvider.Parse("maskValue: ~"));
+
+    [Fact]
+    public void Blank_audit_path_is_rejected()
+    {
+        Assert.Throws<InvalidOperationException>(() =>
+            PolicyProvider.Parse("audit: { kind: jsonl, path: \"\" }"));
+        Assert.Equal(AuditKind.None, PolicyProvider.Parse("audit: { kind: none, path: \"\" }").Audit.Kind);
+    }
+
+    [Fact]
+    public void Blank_denied_function_is_rejected() =>
+        Assert.Throws<InvalidOperationException>(() => PolicyProvider.Parse("deniedFunctions: [\"\"]"));
 
     [Fact]
     public void Connection_string_from_environment_takes_precedence()

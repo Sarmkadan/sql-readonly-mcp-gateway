@@ -83,9 +83,18 @@ public sealed class SqlPolicy
     /// <summary>Validates internal consistency and throws with a readable message on error.</summary>
     public void Validate()
     {
+        Schemas ??= [];
+        DeniedFunctions ??= [];
+        Audit ??= new();
+
         if (MaxRows <= 0)
         {
             throw new InvalidOperationException("maxRows must be positive.");
+        }
+
+        if (MaxRows > 100000)
+        {
+            throw new InvalidOperationException("maxRows cannot exceed 100000.");
         }
 
         if (TimeoutSeconds <= 0)
@@ -93,9 +102,19 @@ public sealed class SqlPolicy
             throw new InvalidOperationException("timeoutSeconds must be positive.");
         }
 
+        if (TimeoutSeconds > 3600)
+        {
+            throw new InvalidOperationException("timeoutSeconds cannot exceed 3600.");
+        }
+
         if (TokenBudget < 100)
         {
             throw new InvalidOperationException("tokenBudget must be at least 100.");
+        }
+
+        if (TokenBudget > 1000000)
+        {
+            throw new InvalidOperationException("tokenBudget cannot exceed 1000000.");
         }
 
         if (MaxCost < 0)
@@ -103,6 +122,27 @@ public sealed class SqlPolicy
             throw new InvalidOperationException("maxCost cannot be negative.");
         }
 
+        if (double.IsNaN(MaxCost) || double.IsInfinity(MaxCost))
+        {
+            throw new InvalidOperationException("maxCost must be a finite number.");
+        }
+
+        if (MaskValue is null)
+        {
+            throw new InvalidOperationException("maskValue cannot be null.");
+        }
+
+        if (DeniedFunctions.Any(f => string.IsNullOrWhiteSpace(f)))
+        {
+            throw new InvalidOperationException("deniedFunctions cannot contain blank names.");
+        }
+
+        if (Audit.Kind != AuditKind.None && string.IsNullOrWhiteSpace(Audit.Path))
+        {
+            throw new InvalidOperationException("audit.path is required when audit.kind is not none.");
+        }
+
+        var seenSchemas = new List<string>();
         foreach (var schema in Schemas)
         {
             if (string.IsNullOrWhiteSpace(schema.Name))
@@ -110,12 +150,37 @@ public sealed class SqlPolicy
                 throw new InvalidOperationException("Every schema needs a name.");
             }
 
+            var earlierSchema = seenSchemas.Find(s => Eq(s, schema.Name));
+            if (earlierSchema is not null)
+            {
+                throw new InvalidOperationException($"Schema '{earlierSchema}' is defined more than once.");
+            }
+
+            seenSchemas.Add(schema.Name);
+            schema.Tables ??= [];
+
+            var seenTables = new List<string>();
             foreach (var table in schema.Tables)
             {
                 if (string.IsNullOrWhiteSpace(table.Name))
                 {
                     throw new InvalidOperationException($"Schema '{schema.Name}' has a table without a name.");
                 }
+
+                var earlierTable = seenTables.Find(t => Eq(t, table.Name));
+                if (earlierTable is not null)
+                {
+                    throw new InvalidOperationException(
+                        $"Table '{schema.Name}.{earlierTable}' is defined more than once.");
+                }
+
+                seenTables.Add(table.Name);
+                table.Columns ??= [];
+                table.Masked ??= [];
+
+                var owner = $"{schema.Name}.{table.Name}";
+                ValidateNameList(table.Columns, owner, "columns");
+                ValidateNameList(table.Masked, owner, "masked");
 
                 foreach (var masked in table.Masked)
                 {
@@ -126,6 +191,26 @@ public sealed class SqlPolicy
                     }
                 }
             }
+        }
+    }
+
+    private static void ValidateNameList(List<string> names, string owner, string listKey)
+    {
+        var seen = new List<string>();
+        foreach (var name in names)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                throw new InvalidOperationException($"'{owner}' has a blank entry in {listKey}.");
+            }
+
+            var earlier = seen.Find(n => Eq(n, name));
+            if (earlier is not null)
+            {
+                throw new InvalidOperationException($"Column '{earlier}' on '{owner}' is listed more than once in {listKey}.");
+            }
+
+            seen.Add(name);
         }
     }
 
