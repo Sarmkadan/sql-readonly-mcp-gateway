@@ -31,12 +31,13 @@ public sealed class SqliteDialectAdapter : IDialectAdapter
     {
         var result = new List<ColumnInfo>();
         using var cmd = session.CreateCommand(
-            "SELECT m.name, p.name, p.type FROM sqlite_master m JOIN pragma_table_info(m.name) p " +
+            "SELECT m.name, p.name, p.type FROM sqlite_master m JOIN pragma_table_xinfo(m.name) p " +
             "WHERE m.type IN ('table','view') AND m.name NOT LIKE 'sqlite_%' ORDER BY m.name, p.cid");
         using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            result.Add(new ColumnInfo("main", reader.GetString(0), reader.GetString(1), reader.GetString(2), null));
+            var declaredType = reader.IsDBNull(2) ? string.Empty : reader.GetString(2);
+            result.Add(new ColumnInfo("main", reader.GetString(0), reader.GetString(1), declaredType, null));
         }
 
         return result;
