@@ -22,10 +22,13 @@ public sealed class GatewayService : IDisposable
     {
         _policies = policies;
         _audit = audit;
-        _adapterFactory = adapterFactory ?? ReadOnlySession.AdapterFor;
+        _adapterFactory = d => new SanitizingDialectAdapter((adapterFactory ?? ReadOnlySession.AdapterFor)(d), Diagnostics);
     }
 
     internal TimeProvider Clock { get; init; } = TimeProvider.System;
+
+    /// <summary>Receives unredacted connection failure details. Defaults to stderr, because stdout carries the MCP stream.</summary>
+    internal Action<string> Diagnostics { get; init; } = message => Console.Error.WriteLine(message);
 
     public async Task<string> RunQueryAsync(string sql, ResultFormat format = ResultFormat.Markdown, CancellationToken cancellationToken = default)
     {
