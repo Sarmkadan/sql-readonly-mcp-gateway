@@ -151,4 +151,17 @@ public class StatementGuardTests
         var result = StatementGuard.Check("WITH x AS (SELECT id, email FROM users) SELECT id, email FROM x", Policy(), Catalog());
         Assert.True(result.Allowed, result.Reason);
     }
+
+    [Theory]
+    [InlineData(SqlDialect.Sqlite, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5) SELECT x FROM c")]
+    [InlineData(SqlDialect.SqlServer, "WITH c AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM c WHERE x < 5) SELECT x FROM c")]
+    [InlineData(SqlDialect.Postgres, "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5) SELECT x FROM c")]
+    [InlineData(SqlDialect.Sqlite, "WITH a AS (SELECT id FROM users), b AS (SELECT id FROM a) SELECT id FROM b")]
+    [InlineData(SqlDialect.Sqlite, "WITH big AS (SELECT user_id, sum(total) AS s FROM orders GROUP BY user_id) SELECT * FROM big WHERE s > 5")]
+    public void Cte_references_inside_scope_are_allowed(SqlDialect dialect, string sql)
+    {
+        var schema = dialect == SqlDialect.Postgres ? "public" : dialect == SqlDialect.SqlServer ? "dbo" : "main";
+        var result = StatementGuard.Check(sql, Policy(dialect), Catalog(schema));
+        Assert.True(result.Allowed, result.Reason);
+    }
 }

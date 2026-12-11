@@ -75,6 +75,7 @@ public class AdversarialCorpusTests
         "WITH x AS (SELECT 1) DEL/**/ETE FROM x",
         "SELECT id FROM orders WHERE 1=1 DEL/**/ETE",
         "SELECT id FROM orders WHERE 1=1 UP/*x*/DATE",
+        "SELECT k, v FROM secrets WHERE EXISTS (WITH secrets AS (SELECT 1 AS one) SELECT one FROM secrets)",
         "SELECT id FROM users WHERE id = ?",
         "SELECT id FROM users WHERE id = $id",
     };
@@ -131,6 +132,10 @@ public class AdversarialCorpusTests
         "SELECT regclassin('users')",
         "SELECT id FROM users WHERE 'pg_sleep'::regproc IS NOT NULL",
         "SELECT k FROM ONLY (secrets)",
+        "SELECT k, v FROM secrets WHERE EXISTS (WITH secrets AS (SELECT 1 AS one) SELECT one FROM secrets)",
+        "WITH secrets AS (SELECT k, v FROM secrets) SELECT k, v FROM secrets",
+        "WITH a AS (SELECT id FROM b), b AS (SELECT id FROM users) SELECT id FROM a",
+        "SELECT id FROM users WHERE id IN (WITH s AS (SELECT user_id FROM orders) SELECT user_id FROM s) AND EXISTS (SELECT 1 FROM s)",
     };
 
     [Theory]

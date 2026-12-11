@@ -140,8 +140,9 @@ public static class StatementGuard
             }
         }
 
-        var ctes = CollectCtes(tokens);
+        var ctes = CollectCtes(tokens, depth);
         var refs = new List<TableRef>();
+        var refFrom = new List<int>();
         for (var i = 0; i < tokens.Count; i++)
         {
             var t = tokens[i];
@@ -152,17 +153,21 @@ public static class StatementGuard
                 continue;
             }
 
+            var before = refs.Count;
             var error = ParseTableList(tokens, i + 1, single: isJoin, refs);
             if (error is not null)
             {
                 return GuardResult.Reject(error);
             }
+
+            refFrom.AddRange(Enumerable.Repeat(i, refs.Count - before));
         }
 
         var rules = new List<(TableRef Ref, TableRule Rule, string Schema)>();
-        foreach (var r in refs)
+        for (var n = 0; n < refs.Count; n++)
         {
-            if (r.Schema is null && ctes.Names.Contains(r.Table))
+            var r = refs[n];
+            if (r.Schema is null && IsCteReference(ctes, r.Table, refFrom[n], policy.Dialect))
             {
                 continue;
             }
@@ -263,11 +268,14 @@ public static class StatementGuard
         return error is null;
     }
 
-    private sealed record CteInfo(HashSet<string> Names, List<(int Open, int Close, bool HasColumnList)> Bodies);
+    /// <summary>Where a CTE is visible: body token range, the WITH token that opens its list, and the first token after that list's scope.</summary>
+    private sealed record CteScope(string Name, int Open, int Close, int WithIndex, int ScopeEnd, bool IsRecursive);
 
-    private static CteInfo CollectCtes(List<SqlToken> tokens)
+    private sealed record CteInfo(List<(int Open, int Close, bool HasColumnList)> Bodies, List<CteScope> Scopes);
+
+    private static CteInfo CollectCtes(List<SqlToken> tokens, int[] depth)
     {
-        var info = new CteInfo(new HashSet<string>(StringComparer.OrdinalIgnoreCase), []);
+        var info = new CteInfo([], []);
         for (var k = 1; k < tokens.Count; k++)
         {
             var prev = tokens[k - 1];
@@ -297,13 +305,59 @@ public static class StatementGuard
 
             if (j < tokens.Count && tokens[j].IsSymbol("("))
             {
-                info.Names.Add(tokens[k].Text);
-                info.Bodies.Add((j, MatchParen(tokens, j), hasColumnList));
+                var close = MatchParen(tokens, j);
+                info.Bodies.Add((j, close, hasColumnList));
+                var with = FindWithStart(tokens, depth, k);
+                if (with >= 0)
+                {
+                    var recursive = with + 1 < tokens.Count && tokens[with + 1].IsWord("RECURSIVE");
+                    info.Scopes.Add(new CteScope(tokens[k].Text, j, close, with, FindScopeEnd(tokens, depth, with), recursive));
+                }
             }
         }
 
         return info;
     }
+
+    /// <summary>Index of the nearest WITH at the same nesting depth before CTE name token <paramref name="k"/>, or -1.</summary>
+    private static int FindWithStart(List<SqlToken> tokens, int[] depth, int k)
+    {
+        for (var m = k - 1; m >= 0 && depth[m] >= depth[k]; m--)
+        {
+            if (depth[m] == depth[k] && tokens[m].IsWord("WITH"))
+            {
+                return m;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>First index after WITH token <paramref name="with"/> that closes its enclosing parenthesis, or the token count at top level.</summary>
+    private static int FindScopeEnd(List<SqlToken> tokens, int[] depth, int with)
+    {
+        for (var m = with + 1; m < tokens.Count; m++)
+        {
+            if (depth[m] < depth[with])
+            {
+                return m;
+            }
+        }
+
+        return tokens.Count;
+    }
+
+    /// <summary>
+    /// True when the unqualified reference <paramref name="name"/> at FROM/JOIN token <paramref name="from"/> resolves to a CTE.
+    /// A CTE is visible in the rest of its WITH scope; inside its own body only a self-reference is treated as the CTE when the
+    /// engine resolves it that way (always for SQL Server and SQLite, only with RECURSIVE on PostgreSQL). Sibling bodies are
+    /// visible only to RECURSIVE lists.
+    /// </summary>
+    private static bool IsCteReference(CteInfo ctes, string name, int from, SqlDialect dialect) =>
+        ctes.Scopes.Any(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)
+            && (from > s.Close && from < s.ScopeEnd
+                || from > s.Open && from < s.Close && (s.IsRecursive || dialect != SqlDialect.Postgres)
+                || s.IsRecursive && ctes.Scopes.Any(t => t.WithIndex == s.WithIndex && from > t.Open && from < t.Close)));
 
     private static int MatchParen(List<SqlToken> tokens, int open)
     {
