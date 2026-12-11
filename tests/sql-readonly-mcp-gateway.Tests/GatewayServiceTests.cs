@@ -217,6 +217,51 @@ public sealed class GatewayServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Wildcard_set_operation_over_masked_table_is_rejected_and_audited()
+    {
+        _db.WritePolicy("", users: "masked: [email]");
+        var (policies, service, audit) = _db.CreateService();
+        using (policies)
+        using (service)
+        using (audit)
+        {
+            var text = await service.RunQueryAsync("SELECT * FROM orders UNION ALL SELECT * FROM users");
+            Assert.StartsWith("Rejected:", text);
+            var lines = await File.ReadAllLinesAsync(_db.AuditPath);
+            Assert.Contains("\"outcome\":\"rejected\"", Assert.Single(lines));
+        }
+    }
+
+    [Fact]
+    public async Task Plain_wildcard_over_masked_table_still_masks_column()
+    {
+        _db.WritePolicy("", users: "masked: [email]");
+        var (policies, service, audit) = _db.CreateService();
+        using (policies)
+        using (service)
+        using (audit)
+        {
+            var text = await service.RunQueryAsync("SELECT * FROM users WHERE id = 1");
+            Assert.Contains("user1 | *** |", text);
+            Assert.DoesNotContain("example.com", text);
+        }
+    }
+
+    [Fact]
+    public async Task Explicit_set_operation_and_wildcard_over_unmasked_tables_are_allowed()
+    {
+        _db.WritePolicy("", users: "masked: [email]");
+        var (policies, service, audit) = _db.CreateService();
+        using (policies)
+        using (service)
+        using (audit)
+        {
+            Assert.DoesNotContain("Rejected", await service.RunQueryAsync("SELECT id, name FROM users UNION SELECT id, user_id FROM orders"));
+            Assert.DoesNotContain("Rejected", await service.RunQueryAsync("SELECT * FROM orders UNION SELECT * FROM orders"));
+        }
+    }
+
+    [Fact]
     public async Task Database_errors_are_reported_not_thrown()
     {
         var (policies, service, audit) = _db.CreateService();

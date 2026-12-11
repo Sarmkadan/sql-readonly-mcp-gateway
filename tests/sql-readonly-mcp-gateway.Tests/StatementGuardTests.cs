@@ -242,6 +242,42 @@ public class StatementGuardTests
     }
 
     [Theory]
+    [InlineData("SELECT * FROM orders UNION ALL SELECT * FROM users")]
+    [InlineData("SELECT * FROM users UNION SELECT * FROM orders")]
+    [InlineData("SELECT * FROM orders EXCEPT SELECT * FROM users")]
+    [InlineData("SELECT * FROM orders INTERSECT SELECT * FROM users")]
+    [InlineData("SELECT o.* FROM orders o UNION ALL SELECT u.* FROM users u")]
+    [InlineData("SELECT id FROM orders UNION ALL SELECT main.users.* FROM users")]
+    public void Wildcard_in_set_operation_over_masked_table_is_rejected(string sql)
+    {
+        var result = StatementGuard.Check(sql, UnlistedMaskedPolicy(), Catalog());
+        Assert.False(result.Allowed, $"guard allowed: {sql}");
+        Assert.Contains("cannot be combined with UNION, EXCEPT or INTERSECT", result.Reason);
+    }
+
+    [Theory]
+    [InlineData("SELECT * FROM users")]
+    [InlineData("SELECT id, name FROM users UNION SELECT id, user_id FROM orders")]
+    [InlineData("SELECT * FROM orders UNION SELECT * FROM orders")]
+    [InlineData("SELECT count(*) FROM users UNION ALL SELECT count(*) FROM orders")]
+    public void Wildcard_without_set_operation_or_over_unmasked_tables_is_allowed(string sql)
+    {
+        var result = StatementGuard.Check(sql, UnlistedMaskedPolicy(), Catalog());
+        Assert.True(result.Allowed, $"{sql}: {result.Reason}");
+    }
+
+    private static SqlPolicy UnlistedMaskedPolicy() => PolicyProvider.Parse("""
+        dialect: sqlite
+        connectionString: "Data Source=x"
+        schemas:
+          - name: main
+            tables:
+              - name: users
+                masked: [email]
+              - name: orders
+        """);
+
+    [Theory]
     [InlineData("SELECT u.id FROM users u JOIN orders o ON o.user_id = u.id, secrets")]
     [InlineData("SELECT u.id FROM users u CROSS JOIN orders o, secrets")]
     [InlineData("SELECT u.id FROM users u JOIN orders o USING (id), secrets")]

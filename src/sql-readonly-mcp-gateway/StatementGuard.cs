@@ -190,6 +190,7 @@ public static class StatementGuard
         }
 
         var columnError = CheckColumns(tokens, depth, ctes, rules, catalog);
+        columnError ??= CheckSetOperationWildcards(tokens, rules);
         return columnError is null ? new GuardResult(true, null, refs) : GuardResult.Reject(columnError);
     }
 
@@ -598,6 +599,44 @@ public static class StatementGuard
             if (!zoneOk || !projected || !InSelectList(tokens, depth, i))
             {
                 return $"Masked column '{t.Text}' may only be selected directly by its own name, not filtered, sorted, joined or transformed.";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Rejects a '*' projection when the statement combines SELECTs with UNION, EXCEPT or INTERSECT and a referenced table masks
+    /// a column. Result column names come from the first SELECT only, so a wildcard in another branch can carry a masked column
+    /// under a different name and escape <see cref="GatewayService"/> masking.
+    /// </summary>
+    private static string? CheckSetOperationWildcards(List<SqlToken> tokens, List<(TableRef Ref, TableRule Rule, string Schema)> rules)
+    {
+        if (!rules.Any(r => r.Rule.Masked.Count > 0)
+            || !tokens.Any(t => t.IsWord("UNION") || t.IsWord("EXCEPT") || t.IsWord("INTERSECT")))
+        {
+            return null;
+        }
+
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            if (!tokens[i].IsSymbol("*"))
+            {
+                continue;
+            }
+
+            // Skip back over a qualifier chain such as u.* or main.users.* to the token that precedes the projection.
+            var start = i;
+            while (start >= 2 && tokens[start - 1].IsSymbol(".") && tokens[start - 2].IsIdentifier)
+            {
+                start -= 2;
+            }
+
+            var before = start > 0 ? tokens[start - 1] : default;
+            var next = i + 1 < tokens.Count ? tokens[i + 1] : default;
+            if (IsProjectionStart(before) && (i + 1 == tokens.Count || next.IsWord("FROM") || next.IsSymbol(",")))
+            {
+                return "SELECT * cannot be combined with UNION, EXCEPT or INTERSECT over tables with masked columns; list the columns explicitly.";
             }
         }
 
