@@ -66,6 +66,63 @@ public sealed class SupportTests : IDisposable
     }
 
     [Fact]
+    public void Fuzzy_matcher_handles_huge_query_quickly()
+    {
+        var columns = Enumerable.Range(0, 5000)
+            .Select(i => new ColumnInfo("main", "t", $"col_{i:0000}", "TEXT", $"synthetic description of column {i:0000}".PadRight(60, '.')))
+            .ToList();
+        var query = new string('x', 1_000_000);
+
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var matches = FuzzyMatcher.Find(columns, query);
+        stopwatch.Stop();
+
+        Assert.Empty(matches);
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2), $"Took {stopwatch.Elapsed}");
+    }
+
+    [Fact]
+    public void Fuzzy_matcher_ignores_tokens_beyond_cap()
+    {
+        var columns = new[]
+        {
+            new ColumnInfo("main", "users", "email", "TEXT", null),
+            new ColumnInfo("main", "users", "email_verified_at", "TEXT", null),
+            new ColumnInfo("main", "orders", "total", "REAL", "Gross amount in euro"),
+            new ColumnInfo("main", "orders", "id", "INTEGER", null),
+        };
+        // Digit-only filler tokens share no letters with any column token, so they cannot prefix- or fuzzy-match.
+        var random = new Random(42);
+        var filler = Enumerable.Range(0, 500).Select(_ => random.Next(10_000_000).ToString("D8", System.Globalization.CultureInfo.InvariantCulture));
+        var words = filler.ToList();
+        var query = "email " + string.Join(' ', words);
+        // "email" plus six 8-digit words is 59 characters; a seventh word would exceed the 64-character cap.
+        var capped = "email " + string.Join(' ', words.Take(6));
+
+        var withExtras = FuzzyMatcher.Find(columns, query, minScore: 0.0);
+        var withoutExtras = FuzzyMatcher.Find(columns, capped, minScore: 0.0);
+        Assert.Equal(withoutExtras.Select(m => (m.Column.Column, m.Score)), withExtras.Select(m => (m.Column.Column, m.Score)));
+        Assert.Equal("email", FuzzyMatcher.Find(columns, "email", minScore: 0.0).First().Column.Column);
+    }
+
+    [Theory]
+    [InlineData("email", "emial")]
+    [InlineData("created", "create")]
+    [InlineData("total", "totals")]
+    public void Similarity_early_exit_matches_exact_value_when_close(string a, string b)
+    {
+        var expected = 1.0 - (double)FuzzyMatcher.Levenshtein(a, b) / Math.Max(a.Length, b.Length);
+        Assert.Equal(expected, FuzzyMatcher.Similarity(a, b));
+    }
+
+    [Fact]
+    public void Similarity_of_very_different_lengths_is_below_half()
+    {
+        var longText = new string('a', 100);
+        Assert.True(FuzzyMatcher.Similarity("a", longText) < 0.5);
+    }
+
+    [Fact]
     public void Plan_parsers_read_engine_costs()
     {
         Assert.Equal(1234.5, PostgresDialectAdapter.ParseTotalCost("""[{"Plan":{"Node Type":"Seq Scan","Total Cost":1234.5}}]"""));

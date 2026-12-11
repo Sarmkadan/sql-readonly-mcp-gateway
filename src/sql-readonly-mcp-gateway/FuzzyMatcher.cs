@@ -8,9 +8,12 @@ public sealed record ColumnMatch(ColumnInfo Column, double Score);
 /// </summary>
 public static class FuzzyMatcher
 {
+    private const int MaxQueryTokens = 8;
+    private const int MaxQueryLength = 64;
+
     public static IReadOnlyList<ColumnMatch> Find(IEnumerable<ColumnInfo> columns, string query, int limit = 20, double minScore = 0.45)
     {
-        var q = Normalize(query);
+        var q = CapQuery(Normalize(query));
         if (q.Length == 0)
         {
             return [];
@@ -66,7 +69,46 @@ public static class FuzzyMatcher
     internal static double Similarity(string a, string b)
     {
         var max = Math.Max(a.Length, b.Length);
-        return max == 0 ? 1 : 1.0 - (double)Levenshtein(a, b) / max;
+        if (max == 0)
+        {
+            return 1;
+        }
+
+        // The distance is at least the length difference, so this bounds the similarity from above.
+        // Below 0.5 no caller can produce a match, so skip the O(n*m) matrix.
+        var upperBound = 1.0 - (double)Math.Abs(a.Length - b.Length) / max;
+        if (upperBound < 0.5)
+        {
+            return upperBound;
+        }
+
+        return 1.0 - (double)Levenshtein(a, b) / max;
+    }
+
+    /// <summary>Keeps at most <see cref="MaxQueryTokens"/> words and <see cref="MaxQueryLength"/> characters of a normalised query.</summary>
+    private static string CapQuery(string normalized)
+    {
+        var tokens = normalized.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var length = 0;
+        var count = 0;
+        foreach (var token in tokens.Take(MaxQueryTokens))
+        {
+            var next = length == 0 ? token.Length : length + 1 + token.Length;
+            if (next > MaxQueryLength)
+            {
+                break;
+            }
+
+            length = next;
+            count++;
+        }
+
+        if (count == 0)
+        {
+            return normalized.Length <= MaxQueryLength ? normalized : normalized[..MaxQueryLength];
+        }
+
+        return string.Join(' ', tokens, 0, count);
     }
 
     /// <summary>Optimal string alignment distance: Levenshtein plus adjacent transpositions.</summary>
