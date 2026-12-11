@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using YamlDotNet.Core;
 
 namespace SqlReadonlyMcpGateway.Tests;
 
@@ -297,5 +298,144 @@ public sealed class PolicyProviderTests : IDisposable
         provider.Dispose();
         await Task.Delay(400);
         Assert.False(raised);
+    }
+
+    [Theory]
+    [InlineData("dialect: sqlite", "Sqlite", "Jsonl")]
+    [InlineData("dialect: postgres", "Postgres", "Jsonl")]
+    [InlineData("dialect: Postgres", "Postgres", "Jsonl")]
+    [InlineData("dialect: sqlServer", "SqlServer", "Jsonl")]
+    [InlineData("dialect: sqlserver", "SqlServer", "Jsonl")]
+    [InlineData("dialect: SqlServer", "SqlServer", "Jsonl")]
+    [InlineData("audit: { kind: jsonl, path: a.jsonl }", "Sqlite", "Jsonl")]
+    [InlineData("audit: { kind: Jsonl, path: a.jsonl }", "Sqlite", "Jsonl")]
+    [InlineData("audit: { kind: sqlite, path: a.db }", "Sqlite", "Sqlite")]
+    [InlineData("audit: { kind: Sqlite, path: a.db }", "Sqlite", "Sqlite")]
+    [InlineData("audit: { kind: none }", "Sqlite", "None")]
+    [InlineData("audit: { kind: None }", "Sqlite", "None")]
+    public void Dialect_and_audit_kind_spellings(string yaml, string expectedDialect, string expectedKind)
+    {
+        var policy = PolicyProvider.Parse(yaml);
+        Assert.Equal(expectedDialect, policy.Dialect.ToString());
+        Assert.Equal(expectedKind, policy.Audit.Kind.ToString());
+    }
+
+    [Fact]
+    public void Unknown_keys_are_rejected()
+    {
+        var misspelledMask = Record.Exception(() => PolicyProvider.Parse("""
+            schemas:
+              - name: main
+                tables:
+                  - name: users
+                    columns: [id, email]
+                    maskedd: [email]
+            """));
+        Assert.NotNull(misspelledMask);
+        Assert.True(misspelledMask is YamlException or InvalidOperationException, misspelledMask.ToString());
+        Assert.Contains("maskedd", misspelledMask.Message);
+
+        var misspelledMaxRows = Record.Exception(() => PolicyProvider.Parse("maxrows: 5"));
+        Assert.NotNull(misspelledMaxRows);
+        Assert.True(misspelledMaxRows is YamlException or InvalidOperationException, misspelledMaxRows.ToString());
+        Assert.Contains("maxrows", misspelledMaxRows.Message);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("# nothing configured yet\n")]
+    public void Empty_document_yields_defaults(string yaml)
+    {
+        var policy = PolicyProvider.Parse(yaml);
+        Assert.Equal(SqlDialect.Sqlite, policy.Dialect);
+        Assert.Equal(200, policy.MaxRows);
+        Assert.Empty(policy.Schemas);
+        Assert.Equal(AuditKind.Jsonl, policy.Audit.Kind);
+        Assert.Null(policy.FindTable(null, "users"));
+    }
+
+    [Fact]
+    public void Bom_and_crlf_parse()
+    {
+        var yaml = "dialect: postgres\r\nmaxRows: 25\r\nschemas:\r\n  - name: sales\r\n    tables:\r\n      - name: orders\r\n        columns: [id, total]\r\n        masked: [total]\r\n";
+        var file = WritePolicyFile(yaml);
+        File.WriteAllBytes(file, [0xEF, 0xBB, 0xBF, .. System.Text.Encoding.UTF8.GetBytes(yaml)]);
+
+        var policy = PolicyProvider.LoadFile(file);
+        Assert.Equal(SqlDialect.Postgres, policy.Dialect);
+        Assert.Equal(25, policy.MaxRows);
+        Assert.True(policy.FindTable("sales", "orders")!.IsMasked("total"));
+
+    }
+
+    [Fact]
+    public void Tabs_report_a_readable_error()
+    {
+        var ex = Record.Exception(() => PolicyProvider.Parse("schemas:\n\t- name: main"));
+        var yamlError = Assert.IsAssignableFrom<YamlException>(ex);
+        Assert.Contains("tab", yamlError.Message);
+    }
+
+    [Fact]
+    public void Duplicate_keys_fail()
+    {
+        var ex = Record.Exception(() => PolicyProvider.Parse("maxRows: 5\nmaxRows: 10"));
+        Assert.IsType<YamlException>(ex);
+        Assert.Contains("maxRows", ex.Message);
+    }
+
+    [Fact]
+    public void Null_lists_do_not_crash()
+    {
+        const string yaml = """
+            schemas:
+              - name: main
+                tables:
+                  - name: users
+                    columns:
+                    masked: ~
+            """;
+
+        SqlPolicy? policy = null;
+        var ex = Record.Exception(() => policy = PolicyProvider.Parse(yaml));
+        if (ex is not null)
+        {
+            Assert.IsType<InvalidOperationException>(ex);
+            return;
+        }
+
+        var table = policy!.FindTable(null, "users");
+        Assert.NotNull(table);
+        Assert.Empty(table.Columns);
+        Assert.Empty(table.Masked);
+        Assert.False(table.IsMasked("email"));
+    }
+
+    [Fact]
+    public void Quoted_numbers()
+    {
+        var policy = PolicyProvider.Parse("maxRows: \"50\"\ntimeoutSeconds: '20'");
+        Assert.Equal(50, policy.MaxRows);
+        Assert.Equal(20, policy.TimeoutSeconds);
+    }
+
+    [Theory]
+    [InlineData("maxCost: .nan")]
+    [InlineData("maxCost: .NaN")]
+    [InlineData("maxCost: .inf")]
+    [InlineData("maxCost: -.inf")]
+    public void Nan_and_infinite_cost_rejected(string yaml)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => PolicyProvider.Parse(yaml));
+        Assert.Contains("maxCost", ex.Message);
+    }
+
+    [Fact]
+    public void Nan_and_infinite_cost_rejected_by_validate()
+    {
+        Assert.Throws<InvalidOperationException>(() => new SqlPolicy { MaxCost = double.NaN }.Validate());
+        Assert.Throws<InvalidOperationException>(() => new SqlPolicy { MaxCost = double.PositiveInfinity }.Validate());
+        Assert.Throws<InvalidOperationException>(() => new SqlPolicy { MaxCost = double.NegativeInfinity }.Validate());
+        Assert.Equal(1000, PolicyProvider.Parse("maxCost: 1e3").MaxCost);
     }
 }

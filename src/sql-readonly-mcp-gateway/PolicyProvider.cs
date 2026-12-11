@@ -146,6 +146,7 @@ public sealed class PolicyProvider : IDisposable
     {
         var deserializer = new DeserializerBuilder()
             .WithNamingConvention(CamelCaseNamingConvention.Instance)
+            .WithDuplicateKeyChecking()
             .Build();
         var policy = deserializer.Deserialize<SqlPolicy?>(yaml) ?? new SqlPolicy();
         policy.Validate();
