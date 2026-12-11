@@ -393,7 +393,7 @@ public sealed class GatewayService : IDisposable
                 for (var k = 0; k < keep.Count; k++)
                 {
                     var ordinal = keep[k];
-                    var value = reader.IsDBNull(ordinal) ? null : reader.GetValue(ordinal);
+                    var value = CellReader.Read(reader, ordinal);
                     row[k] = mask[k] && value is not null ? policy.MaskValue : value;
                 }
 

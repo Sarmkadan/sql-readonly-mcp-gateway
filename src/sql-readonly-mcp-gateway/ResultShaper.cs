@@ -99,6 +99,9 @@ public static class ResultShaper
             case byte[] bytes:
                 sb.Append(bytes.Length is >= 1 and <= 32 ? "0x" + Convert.ToHexString(bytes) : $"<{bytes.Length} bytes>");
                 break;
+            case BlobCell blob:
+                sb.Append(CultureInfo.InvariantCulture, $"<{blob.Length} bytes>");
+                break;
             case bool b:
                 sb.Append(b ? "true" : "false");
                 break;
