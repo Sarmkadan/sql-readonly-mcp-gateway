@@ -131,4 +131,66 @@ public sealed class PolicyProviderTests : IDisposable
         Assert.Same(reloaded.Task, winner);
         Assert.Equal(777, provider.Current.TokenBudget);
     }
+
+    [Fact]
+    public void Throwing_subscriber_does_not_break_reload()
+    {
+        using var provider = new PolicyProvider(_db.PolicyPath, watch: false);
+        var recorded = false;
+        provider.Reloaded += (_, _) => throw new InvalidOperationException("subscriber failure");
+        provider.Reloaded += (_, _) => recorded = true;
+        _db.WritePolicy("tokenBudget: 777");
+        Assert.True(provider.Reload());
+        Assert.Equal(777, provider.Current.TokenBudget);
+        Assert.True(recorded);
+        Assert.Equal(1, provider.Version);
+    }
+
+    [Fact]
+    public void Reload_failure_raises_event_with_message()
+    {
+        using var provider = new PolicyProvider(_db.PolicyPath, watch: false);
+        var messages = new List<string>();
+        provider.ReloadFailed += (_, message) => messages.Add(message);
+        File.WriteAllText(_db.PolicyPath, "maxRows: [not, a, number");
+        Assert.False(provider.Reload());
+        Assert.Single(messages);
+        Assert.False(string.IsNullOrWhiteSpace(messages[0]));
+        Assert.Equal(provider.LastError, messages[0]);
+    }
+
+    [Fact]
+    public void Unreadable_path_does_not_throw()
+    {
+        using var provider = new PolicyProvider(_db.PolicyPath, watch: false);
+        File.Delete(_db.PolicyPath);
+        Directory.CreateDirectory(_db.PolicyPath);
+        Assert.False(provider.Reload());
+        Assert.NotNull(provider.LastError);
+        Assert.Equal(10, provider.Current.MaxRows);
+    }
+
+    [Fact]
+    public void Reload_after_dispose_is_ignored()
+    {
+        var provider = new PolicyProvider(_db.PolicyPath, watch: false);
+        var raised = false;
+        provider.Reloaded += (_, _) => raised = true;
+        provider.Dispose();
+        _db.WritePolicy("tokenBudget: 777");
+        Assert.False(provider.Reload());
+        Assert.False(raised);
+    }
+
+    [Fact]
+    public async Task Pending_debounce_does_not_fire_after_dispose()
+    {
+        var provider = new PolicyProvider(_db.PolicyPath, watch: true);
+        var raised = false;
+        provider.Reloaded += (_, _) => raised = true;
+        _db.WritePolicy("tokenBudget: 777");
+        provider.Dispose();
+        await Task.Delay(400);
+        Assert.False(raised);
+    }
 }
