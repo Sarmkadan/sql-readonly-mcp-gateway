@@ -40,11 +40,19 @@ public sealed class GatewayService : IDisposable
     public async Task<string> SampleRowsAsync(string table, int rows = 10, CancellationToken cancellationToken = default)
     {
         var policy = _policies.Current;
-        var (schema, name) = SplitName(table, policy);
+        var sw = Stopwatch.StartNew();
+        var parts = SplitName(table, policy);
+        if (parts is null)
+        {
+            var shown = table.Length > 80 ? table[..80] : table;
+            return await RejectAsync("sample_rows", table, $"'{shown}' is not a valid table name; use table or schema.table.", sw, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        var (schema, name) = parts.Value;
         var rule = policy.FindTable(schema, name);
         if (rule is null)
         {
-            return await RejectAsync("sample_rows", table, $"Table '{table}' is not allowed by policy.", Stopwatch.StartNew(), cancellationToken).ConfigureAwait(false);
+            return await RejectAsync("sample_rows", table, $"Table '{schema}.{name}' is not allowed by policy.", sw, cancellationToken).ConfigureAwait(false);
         }
 
         SchemaCatalog catalog;
@@ -52,15 +60,21 @@ public sealed class GatewayService : IDisposable
         {
             catalog = await GetCatalogAsync(policy, cancellationToken).ConfigureAwait(false);
         }
-        catch (DbException ex)
+        catch (Exception ex) when (ex is DbException or InvalidOperationException)
         {
+            await AuditAsync("sample_rows", table, "error", ex.Message, 0, sw, CancellationToken.None).ConfigureAwait(false);
             return $"Error: could not read the schema: {ex.Message}";
         }
 
-        var columns = catalog.ColumnsOf(schema, name).Where(c => rule.IsColumnAllowed(c.Column)).Select(c => c.Column).ToList();
+        var allColumns = catalog.ColumnsOf(schema, name);
+        var columns = allColumns.Where(c => rule.IsColumnAllowed(c.Column)).Select(c => c.Column).ToList();
         if (columns.Count == 0)
         {
-            return $"Error: table '{schema}.{name}' does not exist or has no permitted columns.";
+            var error = allColumns.Count == 0
+                ? $"Error: table '{schema}.{name}' is listed in the policy but was not found in the database."
+                : $"Error: table '{schema}.{name}' has no permitted columns.";
+            await AuditAsync("sample_rows", table, "error", error, 0, sw, CancellationToken.None).ConfigureAwait(false);
+            return error;
         }
 
         var limit = Math.Clamp(rows, 1, policy.MaxRows);
@@ -382,10 +396,28 @@ public sealed class GatewayService : IDisposable
 
     public void Dispose() => _catalogGate.Dispose();
 
-    private static (string Schema, string Table) SplitName(string table, SqlPolicy policy)
+    /// <summary>
+    /// Parses <c>name</c> or <c>schema.name</c> into its parts, accepting bare, quoted or bracketed identifiers.
+    /// Returns null for empty input, three-part names, or anything that is not exactly one or two identifiers.
+    /// </summary>
+    private static (string Schema, string Name)? SplitName(string table, SqlPolicy policy)
     {
-        var dot = table.IndexOf('.', StringComparison.Ordinal);
-        return dot > 0 ? (table[..dot], table[(dot + 1)..]) : (policy.DefaultSchema, table);
+        List<SqlToken> tokens;
+        try
+        {
+            tokens = SqlTokenizer.Tokenize(table.Trim(), policy.Dialect);
+        }
+        catch (SqlSyntaxException)
+        {
+            return null;
+        }
+
+        return tokens switch
+        {
+            [var name] when name.IsIdentifier => (policy.DefaultSchema, name.Text),
+            [var schema, var dot, var name] when schema.IsIdentifier && dot.IsSymbol(".") && name.IsIdentifier => (schema.Text, name.Text),
+            _ => null,
+        };
     }
 
     private async Task<string> RejectAsync(string tool, string sql, string reason, Stopwatch sw, CancellationToken cancellationToken)
