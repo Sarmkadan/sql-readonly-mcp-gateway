@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace SqlReadonlyMcpGateway;
 
@@ -83,16 +84,39 @@ public sealed class GatewayService : IDisposable
             var adapter = _adapterFactory(policy.Dialect);
             await using var session = await adapter.OpenReadOnlyAsync(policy.ResolveConnectionString(), policy.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
             var plan = await adapter.ExplainAsync(session, sql, cancellationToken).ConfigureAwait(false);
-            await AuditAsync("explain_query", sql, "ok", null, 0, sw, cancellationToken).ConfigureAwait(false);
+            await AuditAsync("explain_query", sql, "ok", null, 0, sw, CancellationToken.None).ConfigureAwait(false);
             var verdictLine = policy.MaxCost > 0
                 ? plan.Cost > policy.MaxCost ? $"exceeds maxCost {policy.MaxCost.ToString(CultureInfo.InvariantCulture)}; run_query would reject it" : $"within maxCost {policy.MaxCost.ToString(CultureInfo.InvariantCulture)}"
                 : "cost ceiling disabled";
-            return $"Estimated cost: {plan.Cost.ToString("0.##", CultureInfo.InvariantCulture)} ({verdictLine})\n\n```\n{plan.Text}\n```\n";
+
+            var maxChars = Math.Max(400, policy.TokenBudget * 4 - 200);
+            var planText = plan.Text;
+            var note = string.Empty;
+            if (planText.Length > maxChars)
+            {
+                var kept = maxChars;
+                if (char.IsHighSurrogate(planText[kept - 1]))
+                {
+                    kept--;
+                }
+
+                note = $"> Note: plan truncated to {kept} of {plan.Text.Length} characters to fit the token budget of {policy.TokenBudget}\n";
+                planText = planText[..kept];
+            }
+
+            // A run of three or more backticks in the plan (e.g. a string literal from the SQL) would close the fence early.
+            planText = Regex.Replace(planText, "`{3,}", "'''");
+            return $"Estimated cost: {plan.Cost.ToString("0.##", CultureInfo.InvariantCulture)} ({verdictLine})\n\n```\n{planText}\n```\n{note}";
         }
-        catch (DbException ex)
+        catch (Exception ex) when (ex is DbException or TimeoutException or InvalidOperationException or System.Text.Json.JsonException or System.Xml.XmlException or FormatException or KeyNotFoundException)
         {
-            await AuditAsync("explain_query", sql, "error", ex.Message, 0, sw, cancellationToken).ConfigureAwait(false);
+            await AuditAsync("explain_query", sql, "error", ex.Message, 0, sw, CancellationToken.None).ConfigureAwait(false);
             return $"Error: {ex.Message}";
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await AuditAsync("explain_query", sql, "cancelled", "Cancelled by the client.", 0, sw, CancellationToken.None).ConfigureAwait(false);
+            throw;
         }
     }
 
