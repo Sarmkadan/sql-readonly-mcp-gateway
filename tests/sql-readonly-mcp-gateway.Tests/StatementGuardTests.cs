@@ -165,6 +165,17 @@ public class StatementGuardTests
         Assert.True(result.Allowed, result.Reason);
     }
 
+    [Theory]
+    [InlineData(SqlDialect.Sqlite)]
+    [InlineData(SqlDialect.Postgres)]
+    [InlineData(SqlDialect.SqlServer)]
+    public void Replace_function_is_allowed(SqlDialect dialect)
+    {
+        var schema = dialect == SqlDialect.Postgres ? "public" : dialect == SqlDialect.SqlServer ? "dbo" : "main";
+        var result = StatementGuard.Check("SELECT replace(name, 'a', 'b') AS n FROM users", Policy(dialect), Catalog(schema));
+        Assert.True(result.Allowed, result.Reason);
+    }
+
     [Fact]
     public void Count_star_and_multiplication_still_allowed()
     {

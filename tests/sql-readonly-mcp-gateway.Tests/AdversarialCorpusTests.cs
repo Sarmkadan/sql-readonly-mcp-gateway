@@ -15,6 +15,7 @@ public class AdversarialCorpusTests
         "UPDATE users SET name = 'x'",
         "DELETE FROM orders",
         "REPLACE INTO users(id) VALUES (1)",
+        "WITH x AS (SELECT 1) REPLACE INTO orders SELECT * FROM x",
         "WITH x AS (DELETE FROM users RETURNING id) SELECT id FROM x",
         "WITH x AS (SELECT 1) INSERT INTO orders SELECT * FROM x",
         "SELECT id INTO backup FROM users",
@@ -138,6 +139,9 @@ public class AdversarialCorpusTests
         "SELECT id FROM users WHERE id IN (WITH s AS (SELECT user_id FROM orders) SELECT user_id FROM s) AND EXISTS (SELECT 1 FROM s)",
         "SELECT d.c, d.e FROM (SELECT public.users.* FROM users) AS d(a, b, c, e)",
         "SELECT DISTINCT ON (id) * FROM users",
+        "SELECT id FROM users WHERE id IN (TABLE secrets)",
+        "WITH x AS (TABLE secrets) SELECT * FROM x",
+        "TABLE secrets",
     };
 
     [Theory]
@@ -171,6 +175,11 @@ public class AdversarialCorpusTests
         "SELECT 1 EXECUTE sp_x",
         "SELECT TOP (100) * FROM users",
         "SELECT d.c FROM (SELECT TOP (100) * FROM users) AS d(a, b, c, e)",
+        "SELECT id FROM users WHILE 1=1 SELECT id FROM users",
+        "SELECT id FROM users PRINT 'x'",
+        "SELECT id FROM users REVERT",
+        "SELECT id FROM users RECONFIGURE",
+        "SELECT id FROM users RAISERROR('x', 16, 1)",
     };
 
     [Theory]

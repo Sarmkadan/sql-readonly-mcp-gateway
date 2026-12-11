@@ -11,6 +11,7 @@ public sealed record GuardResult(bool Allowed, string? Reason, IReadOnlyList<Tab
 /// </summary>
 public static class StatementGuard
 {
+    // IF, OPEN and CLOSE are deliberately not listed: they are common identifiers and function names (SQLite 3.48 has if()).
     private static readonly HashSet<string> ForbiddenKeywords = new(StringComparer.OrdinalIgnoreCase)
     {
         "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "DROP", "CREATE", "ALTER", "TRUNCATE", "RENAME",
@@ -19,7 +20,9 @@ public static class StatementGuard
         "SAVEPOINT", "RELEASE", "PREPARE", "DEALLOCATE", "LISTEN", "NOTIFY", "UNLISTEN", "LOAD", "RESET",
         "DISCARD", "CHECKPOINT", "CLUSTER", "REFRESH", "SECURITY", "WAITFOR", "SHUTDOWN", "KILL", "BULK",
         "OPENROWSET", "OPENQUERY", "OPENDATASOURCE", "OPENXML", "BACKUP", "RESTORE", "DBCC", "USE", "GO",
-        "REPLACE", "IMPORT", "EXPORT", "OUTFILE", "DUMPFILE", "SHARE", "NOWAIT", "SKIP", "UESCAPE",
+        "IMPORT", "EXPORT", "OUTFILE", "DUMPFILE", "SHARE", "NOWAIT", "SKIP", "UESCAPE",
+        "TABLE", "WHILE", "PRINT", "RAISERROR", "REVERT", "RECONFIGURE", "READTEXT", "WRITETEXT", "UPDATETEXT",
+        "RECEIVE", "SETUSER", "GOTO",
     };
 
     /// <summary>reg* types whose input can resolve or invoke catalog objects; casting to them is refused.</summary>
