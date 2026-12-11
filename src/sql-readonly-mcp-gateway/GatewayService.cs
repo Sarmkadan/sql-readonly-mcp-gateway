@@ -156,24 +156,74 @@ public sealed class GatewayService : IDisposable
             return WithAuditNote("No permitted tables match.");
         }
 
-        var sb = new StringBuilder();
+        var sections = new List<(string Name, string Text)>(groups.Count);
         foreach (var g in groups)
         {
             var rule = policy.FindTable(g.Key.Schema, g.Key.Table)!;
-            sb.Append("## ").Append(g.Key.Schema).Append('.').Append(g.Key.Table).Append('\n');
-            sb.Append("| column | type | masked | comment |\n|---|---|---|---|\n");
+            var name = $"{Cell(g.Key.Schema)}.{Cell(g.Key.Table)}";
+            var section = new StringBuilder();
+            section.Append("## ").Append(name).Append('\n');
+            section.Append("| column | type | masked | comment |\n|---|---|---|---|\n");
             foreach (var c in g)
             {
-                sb.Append("| ").Append(c.Column).Append(" | ").Append(c.DataType).Append(" | ")
-                    .Append(rule.IsMasked(c.Column) ? "yes" : "").Append(" | ").Append(c.Comment ?? "").Append(" |\n");
+                section.Append("| ").Append(Cell(c.Column)).Append(" | ").Append(Cell(c.DataType)).Append(" | ")
+                    .Append(rule.IsMasked(c.Column) ? "yes" : "").Append(" | ").Append(Cell(c.Comment)).Append(" |\n");
             }
 
-            sb.Append('\n');
+            section.Append('\n');
+            sections.Add((name, section.ToString()));
         }
 
-        sb.Append("Limits: maxRows=").Append(policy.MaxRows).Append(", timeout=").Append(policy.TimeoutSeconds).Append('s')
-            .Append(policy.MaxCost > 0 ? $", maxCost={policy.MaxCost.ToString(CultureInfo.InvariantCulture)}" : "").Append('\n');
+        // Whole table sections are emitted while they fit with the omitted-tables note and the Limits line.
+        var budget = policy.TokenBudget;
+        var budgetChars = budget * 4;
+        var limits = LimitsLine(policy);
+        var emitted = 0;
+        var used = 0;
+        while (emitted < sections.Count)
+        {
+            var trailer = limits.Length + OmittedTablesNote(sections, emitted + 1, budget).Length;
+            if (emitted > 0 && used + sections[emitted].Text.Length + trailer > budgetChars)
+            {
+                break;
+            }
+
+            used += sections[emitted].Text.Length;
+            emitted++;
+        }
+
+        var sb = new StringBuilder();
+        for (var i = 0; i < emitted; i++)
+        {
+            sb.Append(sections[i].Text);
+        }
+
+        sb.Append(OmittedTablesNote(sections, emitted, budget));
+        sb.Append(limits);
         return WithAuditNote(sb.ToString());
+    }
+
+    private static string LimitsLine(SqlPolicy policy) =>
+        $"Limits: maxRows={policy.MaxRows}, timeout={policy.TimeoutSeconds}s" +
+        (policy.MaxCost > 0 ? $", maxCost={policy.MaxCost.ToString(CultureInfo.InvariantCulture)}" : string.Empty) + "\n";
+
+    /// <summary>Names the sections from <paramref name="from"/> onwards that did not fit the budget; empty when none are left out.</summary>
+    private static string OmittedTablesNote(List<(string Name, string Text)> sections, int from, int budget)
+    {
+        var omitted = sections.Count - from;
+        if (omitted <= 0)
+        {
+            return string.Empty;
+        }
+
+        const int maxNames = 40;
+        var names = string.Join(", ", sections.Skip(from).Take(maxNames).Select(s => s.Name));
+        if (omitted > maxNames)
+        {
+            names += ", ...";
+        }
+
+        return $"> Note: {omitted} more tables omitted to fit the token budget of {budget}: {names}. Call describe_schema with the table parameter to see them.\n";
     }
 
     public async Task<string> FindColumnsAsync(string query, int limit = 20, CancellationToken cancellationToken = default)
@@ -192,15 +242,61 @@ public sealed class GatewayService : IDisposable
         var matches = FuzzyMatcher.Find(catalog.Columns, query, Math.Clamp(limit, 1, 100));
         if (matches.Count == 0)
         {
-            return $"No permitted columns match '{query}'.";
+            var echoed = Cell(query.Length > 80 ? query[..80] : query);
+            return $"No permitted columns match '{echoed}'.";
         }
 
         var sb = new StringBuilder("| table | column | type | score | comment |\n|---|---|---|---|---|\n");
         foreach (var m in matches)
         {
-            sb.Append("| ").Append(m.Column.Schema).Append('.').Append(m.Column.Table).Append(" | ").Append(m.Column.Column)
-                .Append(" | ").Append(m.Column.DataType).Append(" | ").Append(m.Score.ToString("0.00", CultureInfo.InvariantCulture))
-                .Append(" | ").Append(m.Column.Comment ?? "").Append(" |\n");
+            sb.Append("| ").Append(Cell(m.Column.Schema)).Append('.').Append(Cell(m.Column.Table)).Append(" | ").Append(Cell(m.Column.Column))
+                .Append(" | ").Append(Cell(m.Column.DataType)).Append(" | ").Append(m.Score.ToString("0.00", CultureInfo.InvariantCulture))
+                .Append(" | ").Append(Cell(m.Column.Comment)).Append(" |\n");
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Makes catalog text safe for one markdown table cell: escapes backslashes and pipes, drops carriage returns,
+    /// turns other control characters (line breaks, tabs) into spaces, and cuts the output to 200 characters plus "..."
+    /// when it is longer. Null becomes an empty cell.
+    /// </summary>
+    private static string Cell(string? text)
+    {
+        if (text is null)
+        {
+            return string.Empty;
+        }
+
+        const int maxLength = 200;
+        var sb = new StringBuilder(Math.Min(text.Length, maxLength));
+        foreach (var ch in text)
+        {
+            if (ch == '\r')
+            {
+                continue;
+            }
+
+            var escape = ch switch
+            {
+                '\\' => @"\\",
+                '|' => @"\|",
+                _ => null,
+            };
+            if (sb.Length + (escape?.Length ?? 1) > maxLength)
+            {
+                return sb.Append("...").ToString();
+            }
+
+            if (escape is not null)
+            {
+                sb.Append(escape);
+            }
+            else
+            {
+                sb.Append(char.IsControl(ch) ? ' ' : ch);
+            }
         }
 
         return sb.ToString();
