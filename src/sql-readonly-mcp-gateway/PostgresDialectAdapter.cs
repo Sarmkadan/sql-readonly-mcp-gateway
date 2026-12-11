@@ -22,7 +22,7 @@ public sealed class PostgresDialectAdapter : IDialectAdapter
 
     public async Task<ReadOnlySession> OpenReadOnlyAsync(string connectionString, int timeoutSeconds, CancellationToken cancellationToken)
     {
-        var connection = new NpgsqlConnection(connectionString);
+        var connection = new NpgsqlConnection(WithApplicationName(connectionString));
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         var tx = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await using (var cmd = new NpgsqlCommand(BuildSessionSql(timeoutSeconds, _defaultSchema), connection, tx))
@@ -65,8 +65,32 @@ public sealed class PostgresDialectAdapter : IDialectAdapter
         return new QueryPlan(ParseTotalCost(json), json);
     }
 
-    internal static string BuildSessionSql(int timeoutSeconds, string defaultSchema) =>
-        $"SET TRANSACTION READ ONLY; SET LOCAL statement_timeout = {(timeoutSeconds * 1000).ToString(CultureInfo.InvariantCulture)}; SET LOCAL search_path = {Quote(defaultSchema)};";
+    internal static string BuildSessionSql(int timeoutSeconds) => BuildSessionSql(timeoutSeconds, "public");
+
+    /// <summary>
+    /// Clamps to int.MaxValue milliseconds because PostgreSQL rejects larger values for these settings.
+    /// standard_conforming_strings is pinned on so backslashes inside '...' literals match the tokenizer.
+    /// </summary>
+    internal static string BuildSessionSql(int timeoutSeconds, string defaultSchema)
+    {
+        const long maxMilliseconds = int.MaxValue;
+        const long idleGraceMilliseconds = 5000;
+        var timeoutMs = Math.Min(checked((long)timeoutSeconds * 1000), maxMilliseconds);
+        var idleMs = Math.Min(checked(timeoutMs + idleGraceMilliseconds), maxMilliseconds);
+        return FormattableString.Invariant($"SET TRANSACTION READ ONLY; SET LOCAL statement_timeout = {timeoutMs}; SET LOCAL lock_timeout = {timeoutMs}; SET LOCAL idle_in_transaction_session_timeout = {idleMs}; SET LOCAL standard_conforming_strings = on; SET LOCAL search_path = {Quote(defaultSchema)};");
+    }
+
+    /// <summary>Adds Application Name=sql-readonly-mcp-gateway unless the connection string already sets one.</summary>
+    internal static string WithApplicationName(string connectionString)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        if (string.IsNullOrWhiteSpace(builder.ApplicationName))
+        {
+            builder.ApplicationName = "sql-readonly-mcp-gateway";
+        }
+
+        return builder.ConnectionString;
+    }
 
     internal static double ParseTotalCost(string json)
     {

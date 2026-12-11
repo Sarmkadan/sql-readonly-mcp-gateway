@@ -18,10 +18,29 @@ public sealed class SqlServerDialectAdapter : IDialectAdapter
     public async Task<ReadOnlySession> OpenReadOnlyAsync(string connectionString, int timeoutSeconds, CancellationToken cancellationToken)
     {
         var builder = new SqlConnectionStringBuilder(connectionString) { ApplicationIntent = ApplicationIntent.ReadOnly };
+        // SqlConnectionStringBuilder reports every known keyword as present (with its default), so check the raw keys instead.
+        var userKeys = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = connectionString };
+        if (!userKeys.ContainsKey("Application Name") && !userKeys.ContainsKey("App"))
+        {
+            builder.ApplicationName = "sql-readonly-mcp-gateway";
+        }
+
         var connection = new SqlConnection(builder.ConnectionString);
         await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         var tx = (SqlTransaction)await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        using (var cmd = new SqlCommand(BuildSessionSql(timeoutSeconds), connection, tx))
+        {
+            await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         return new ReadOnlySession(connection, tx, timeoutSeconds);
+    }
+
+    /// <summary>Clamps to int.MaxValue milliseconds, the largest value LOCK_TIMEOUT accepts.</summary>
+    internal static string BuildSessionSql(int timeoutSeconds)
+    {
+        var lockMs = Math.Min(checked((long)timeoutSeconds * 1000), int.MaxValue);
+        return FormattableString.Invariant($"SET LOCK_TIMEOUT {lockMs}; SET NOCOUNT ON; SET XACT_ABORT ON;");
     }
 
     public async Task<IReadOnlyList<ColumnInfo>> LoadCatalogAsync(ReadOnlySession session, CancellationToken cancellationToken)

@@ -179,6 +179,39 @@ public sealed class SupportTests : IDisposable
     }
 
     [Fact]
+    public void Postgres_session_bounds_locks_idle_transactions_and_pins_string_syntax()
+    {
+        var sql = PostgresDialectAdapter.BuildSessionSql(15);
+        Assert.Contains("statement_timeout = 15000", sql);
+        Assert.Contains("lock_timeout = 15000", sql);
+        Assert.Contains("standard_conforming_strings = on", sql);
+        Assert.Contains("idle_in_transaction_session_timeout = 20000", sql);
+    }
+
+    [Fact]
+    public void Postgres_session_timeouts_do_not_overflow_for_large_values()
+    {
+        var sql = PostgresDialectAdapter.BuildSessionSql(int.MaxValue);
+        Assert.Contains("statement_timeout = 2147483647", sql);
+    }
+
+    [Fact]
+    public void SqlServer_session_sets_lock_timeout_and_session_options()
+    {
+        var sql = SqlServerDialectAdapter.BuildSessionSql(7);
+        Assert.Contains("LOCK_TIMEOUT 7000", sql);
+        Assert.Contains("NOCOUNT ON", sql);
+        Assert.Contains("XACT_ABORT ON", sql);
+    }
+
+    [Fact]
+    public void Postgres_connection_gets_gateway_application_name_unless_set()
+    {
+        Assert.Contains("Application Name=sql-readonly-mcp-gateway", PostgresDialectAdapter.WithApplicationName("Host=x"));
+        Assert.Contains("Application Name=mine", PostgresDialectAdapter.WithApplicationName("Host=x;Application Name=mine"));
+    }
+
+    [Fact]
     public void Sample_queries_quote_identifiers_per_dialect()
     {
         Assert.Equal("SELECT TOP 5 [a]]b] FROM [dbo].[t]", new SqlServerDialectAdapter().BuildSampleQuery("dbo", "t", ["a]b"], 5));
