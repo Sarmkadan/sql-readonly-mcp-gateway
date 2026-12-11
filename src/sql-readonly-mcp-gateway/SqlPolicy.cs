@@ -32,6 +32,12 @@ public sealed class SqlPolicy
     /// <summary>Approximate token budget for a single tool response.</summary>
     public int TokenBudget { get; set; } = 4000;
 
+    /// <summary>
+    /// Seconds before the cached database catalog is reloaded, so columns added to the database are enforced.
+    /// Zero or a negative value keeps the catalog until the policy is reloaded.
+    /// </summary>
+    public int CatalogTtlSeconds { get; set; } = 300;
+
     public string MaskValue { get; set; } = "***";
 
     /// <summary>Additional function names to deny on top of the built-in denylist.</summary>

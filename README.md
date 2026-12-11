@@ -78,6 +78,7 @@ maxRows: 200
 timeoutSeconds: 15
 maxCost: 5000              # 0 disables the EXPLAIN cost check
 tokenBudget: 4000
+catalogTtlSeconds: 300     # reload the cached schema after this many seconds; 0 keeps it until the policy changes
 maskValue: "***"
 deniedFunctions: []        # added to the built-in denylist
 audit: { kind: jsonl, path: audit.jsonl }   # jsonl | sqlite | none

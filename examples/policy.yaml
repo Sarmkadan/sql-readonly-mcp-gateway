@@ -6,6 +6,7 @@ maxRows: 200
 timeoutSeconds: 15
 maxCost: 5000              # planner cost ceiling from EXPLAIN; 0 disables
 tokenBudget: 4000          # approximate tokens per tool response
+catalogTtlSeconds: 300     # reload the cached schema after this many seconds; 0 keeps it until the policy changes
 maskValue: "***"
 deniedFunctions: [upper]   # added to the built-in denylist
 audit:

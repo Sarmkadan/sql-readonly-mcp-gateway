@@ -15,7 +15,7 @@ public sealed class GatewayService : IDisposable
     private readonly IAuditSink _audit;
     private readonly Func<SqlDialect, IDialectAdapter> _adapterFactory;
     private readonly SemaphoreSlim _catalogGate = new(1, 1);
-    private (int Version, SchemaCatalog Catalog)? _catalogCache;
+    private CatalogEntry? _catalogEntry;
     private volatile string? _auditError;
 
     public GatewayService(PolicyProvider policies, IAuditSink audit, Func<SqlDialect, IDialectAdapter>? adapterFactory = null)
@@ -24,6 +24,8 @@ public sealed class GatewayService : IDisposable
         _audit = audit;
         _adapterFactory = adapterFactory ?? ReadOnlySession.AdapterFor;
     }
+
+    internal TimeProvider Clock { get; init; } = TimeProvider.System;
 
     public async Task<string> RunQueryAsync(string sql, ResultFormat format = ResultFormat.Markdown, CancellationToken cancellationToken = default)
     {
@@ -298,32 +300,47 @@ public sealed class GatewayService : IDisposable
         return (keep, mask);
     }
 
+    /// <summary>
+    /// Returns the catalog loaded under <paramref name="policy"/>. Reuses the cached entry while it belongs to the same
+    /// policy instance and has not outlived <see cref="SqlPolicy.CatalogTtlSeconds"/>; a refresh failure propagates.
+    /// </summary>
     private async Task<SchemaCatalog> GetCatalogAsync(SqlPolicy policy, CancellationToken cancellationToken)
     {
-        var version = _policies.Version;
-        if (_catalogCache is { } cached && cached.Version == version)
+        if (UsableEntry(Volatile.Read(ref _catalogEntry), policy) is { } fresh)
         {
-            return cached.Catalog;
+            return fresh.Catalog;
         }
 
         await _catalogGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_catalogCache is { } again && again.Version == version)
+            if (UsableEntry(Volatile.Read(ref _catalogEntry), policy) is { } again)
             {
                 return again.Catalog;
             }
 
+            var loadedAt = Clock.GetTimestamp();
             var adapter = _adapterFactory(policy.Dialect);
             await using var session = await adapter.OpenReadOnlyAsync(policy.ResolveConnectionString(), policy.TimeoutSeconds, cancellationToken).ConfigureAwait(false);
             var catalog = new SchemaCatalog(await adapter.LoadCatalogAsync(session, cancellationToken).ConfigureAwait(false));
-            _catalogCache = (version, catalog);
+            Volatile.Write(ref _catalogEntry, new CatalogEntry(policy, catalog, loadedAt));
             return catalog;
         }
         finally
         {
             _catalogGate.Release();
         }
+    }
+
+    private CatalogEntry? UsableEntry(CatalogEntry? entry, SqlPolicy policy)
+    {
+        if (entry is null || !ReferenceEquals(entry.Policy, policy))
+        {
+            return null;
+        }
+
+        var ttl = policy.CatalogTtlSeconds;
+        return ttl > 0 && Clock.GetElapsedTime(entry.LoadedTimestamp) >= TimeSpan.FromSeconds(ttl) ? null : entry;
     }
 
     public void Dispose() => _catalogGate.Dispose();
@@ -360,6 +377,9 @@ public sealed class GatewayService : IDisposable
             ? text
             : $"{text}\nAudit unavailable: the last audit write failed ({_auditError}); queries still run but are not logged. See server stderr.\n";
 }
+
+/// <summary>An immutable cached catalog, tied to the policy instance it was loaded under and its load time in <see cref="TimeProvider"/> ticks.</summary>
+internal sealed record CatalogEntry(SqlPolicy Policy, SchemaCatalog Catalog, long LoadedTimestamp);
 
 public sealed class QueryRejectedException : Exception
 {
