@@ -164,4 +164,69 @@ public class StatementGuardTests
         var result = StatementGuard.Check(sql, Policy(dialect), Catalog(schema));
         Assert.True(result.Allowed, result.Reason);
     }
+
+    [Fact]
+    public void Count_star_and_multiplication_still_allowed()
+    {
+        foreach (var sql in new[] { "SELECT count(*) FROM users", "SELECT id * 2 AS twice FROM users", "SELECT * FROM orders" })
+        {
+            var result = StatementGuard.Check(sql, Policy(), Catalog());
+            Assert.True(result.Allowed, $"{sql}: {result.Reason}");
+        }
+    }
+
+    [Fact]
+    public void Same_named_column_in_other_table_does_not_undeny()
+    {
+        var catalog = new SchemaCatalog(
+        [
+            new ColumnInfo("main", "users", "id", "INTEGER", null),
+            new ColumnInfo("main", "users", "name", "TEXT", null),
+            new ColumnInfo("main", "users", "email", "TEXT", null),
+            new ColumnInfo("main", "users", "created_at", "TEXT", null),
+            new ColumnInfo("main", "orders", "id", "INTEGER", null),
+            new ColumnInfo("main", "orders", "user_id", "INTEGER", null),
+            new ColumnInfo("main", "orders", "created_at", "TEXT", null),
+        ]);
+
+        var joined = StatementGuard.Check(
+            "SELECT u.created_at FROM users u JOIN orders o ON o.user_id = u.id", Policy(), catalog);
+        Assert.False(joined.Allowed);
+        Assert.Contains("created_at", joined.Reason);
+        Assert.Contains("users", joined.Reason);
+
+        var orderOnly = StatementGuard.Check("SELECT created_at FROM orders", Policy(), catalog);
+        Assert.True(orderOnly.Allowed, orderOnly.Reason);
+    }
+
+    [Fact]
+    public void Allowlisted_table_missing_from_catalog_is_rejected()
+    {
+        var catalog = new SchemaCatalog(
+        [
+            new ColumnInfo("main", "orders", "id", "INTEGER", null),
+            new ColumnInfo("main", "orders", "user_id", "INTEGER", null),
+        ]);
+
+        var result = StatementGuard.Check("SELECT id FROM users", Policy(), catalog);
+        Assert.False(result.Allowed);
+        Assert.Contains("could not be verified", result.Reason);
+    }
+
+    [Fact]
+    public void Wildcard_in_subquery_over_masked_table_is_rejected()
+    {
+        var policy = PolicyProvider.Parse("""
+            dialect: sqlite
+            connectionString: "Data Source=x"
+            schemas:
+              - name: main
+                tables:
+                  - name: orders
+                    masked: [total]
+            """);
+
+        Assert.False(StatementGuard.Check("WITH d(a, b, c) AS (SELECT * FROM orders) SELECT c FROM d", policy, Catalog()).Allowed);
+        Assert.True(StatementGuard.Check("SELECT * FROM orders", policy, Catalog()).Allowed);
+    }
 }

@@ -136,6 +136,8 @@ public class AdversarialCorpusTests
         "WITH secrets AS (SELECT k, v FROM secrets) SELECT k, v FROM secrets",
         "WITH a AS (SELECT id FROM b), b AS (SELECT id FROM users) SELECT id FROM a",
         "SELECT id FROM users WHERE id IN (WITH s AS (SELECT user_id FROM orders) SELECT user_id FROM s) AND EXISTS (SELECT 1 FROM s)",
+        "SELECT d.c, d.e FROM (SELECT public.users.* FROM users) AS d(a, b, c, e)",
+        "SELECT DISTINCT ON (id) * FROM users",
     };
 
     [Theory]
@@ -167,6 +169,8 @@ public class AdversarialCorpusTests
         "USE master",
         "SELECT 1 EXEC sp_x",
         "SELECT 1 EXECUTE sp_x",
+        "SELECT TOP (100) * FROM users",
+        "SELECT d.c FROM (SELECT TOP (100) * FROM users) AS d(a, b, c, e)",
     };
 
     [Theory]

@@ -478,42 +478,51 @@ public static class StatementGuard
             return null;
         }
 
-        var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var deniedColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // Column name -> the referenced table that denies it. A name denied by any referenced table is denied for the statement.
+        var deniedBy = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var masked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (_, rule, schema) in rules)
         {
             masked.UnionWith(rule.Masked);
             if (catalog is null)
             {
-                allowed.UnionWith(rule.Columns);
                 continue;
             }
 
-            foreach (var col in catalog.ColumnsOf(schema, rule.Name))
+            var columns = catalog.ColumnsOf(schema, rule.Name);
+            if (columns.Count == 0 && rule.HasColumnAllowlist)
             {
-                if (rule.IsColumnAllowed(col.Column))
+                return $"Columns of '{schema}.{rule.Name}' could not be verified against the database catalog.";
+            }
+
+            foreach (var col in columns)
+            {
+                if (!rule.IsColumnAllowed(col.Column))
                 {
-                    allowed.Add(col.Column);
-                }
-                else
-                {
-                    deniedColumns.Add(col.Column);
+                    deniedBy.TryAdd(col.Column, $"{schema}.{rule.Name}");
                 }
             }
         }
 
-        deniedColumns.ExceptWith(allowed);
         var restricted = rules.Any(r => r.Rule.HasColumnAllowlist);
+        var maskedReferenced = rules.Any(r => r.Rule.Masked.Count > 0);
         var hasSetOperation = tokens.Any(t => t.IsWord("UNION") || t.IsWord("EXCEPT") || t.IsWord("INTERSECT"));
         for (var i = 0; i < tokens.Count; i++)
         {
             var t = tokens[i];
             var prev = i > 0 ? tokens[i - 1] : default;
             var next = i + 1 < tokens.Count ? tokens[i + 1] : default;
-            if (t.IsSymbol("*") && restricted && IsProjectionStart(prev.IsSymbol(".") && i >= 3 ? tokens[i - 3] : prev) && (i + 1 == tokens.Count || next.IsWord("FROM") || next.IsSymbol(",") || next.IsSymbol(")")))
+            if (IsWildcard(tokens, i))
             {
-                return "SELECT * is not allowed on tables with a column allowlist; list the columns explicitly.";
+                if (restricted)
+                {
+                    return "SELECT * is not allowed on tables with a column allowlist; list the columns explicitly.";
+                }
+
+                if (depth[i] > 0 && maskedReferenced)
+                {
+                    return "SELECT * is not allowed inside a subquery or CTE over tables with masked columns.";
+                }
             }
 
             if (!t.IsIdentifier || next.IsSymbol("(") || next.IsSymbol("."))
@@ -521,9 +530,9 @@ public static class StatementGuard
                 continue;
             }
 
-            if (deniedColumns.Contains(t.Text))
+            if (deniedBy.TryGetValue(t.Text, out var deniedOn))
             {
-                return $"Column '{t.Text}' is not allowed by policy.";
+                return $"Column '{t.Text}' is not allowed by policy (denied on {deniedOn}).";
             }
 
             if (!masked.Contains(t.Text) || prev.IsWord("AS") && i >= 2 && string.Equals(tokens[i - 2].Text, t.Text, StringComparison.OrdinalIgnoreCase))
@@ -579,6 +588,26 @@ public static class StatementGuard
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// True when token <paramref name="i"/> is a '*' projection (bare, or qualified such as u.* or TOP (n) *). Multiplication always
+    /// has a right operand and count(*) is a function argument, so neither matches.
+    /// </summary>
+    private static bool IsWildcard(List<SqlToken> tokens, int i)
+    {
+        if (!tokens[i].IsSymbol("*"))
+        {
+            return false;
+        }
+
+        if (i >= 2 && tokens[i - 1].IsSymbol("(") && tokens[i - 2].IsIdentifier)
+        {
+            return false;
+        }
+
+        var next = i + 1 < tokens.Count ? tokens[i + 1] : default;
+        return i + 1 == tokens.Count || next.IsWord("FROM") || next.IsSymbol(",") || next.IsSymbol(")");
     }
 
     private static bool IsProjectionStart(SqlToken prev) =>
