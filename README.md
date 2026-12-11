@@ -52,6 +52,7 @@ dotnet build -c Release
 
 1. Copy `examples/policy.yaml` and list the schemas, tables and columns the agent may read.
    Prefer `connectionStringEnv` over an inline connection string.
+   Relative `Data Source` and `audit.path` values are resolved against the folder that contains the policy file.
 2. Register the server with your MCP client (stdio):
 
 ```json

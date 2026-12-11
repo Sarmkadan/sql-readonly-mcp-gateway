@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -151,7 +152,54 @@ public sealed class PolicyProvider : IDisposable
         return policy;
     }
 
-    public static SqlPolicy LoadFile(string path) => Parse(File.ReadAllText(path));
+    /// <summary>
+    /// Parses the policy file at <paramref name="path"/>. A relative <c>audit.path</c> and a relative SQLite
+    /// <c>Data Source</c> in the inline <c>connectionString</c> are resolved against the folder that contains the
+    /// file, not the process working directory. A connection string taken from <c>connectionStringEnv</c> is not rewritten.
+    /// </summary>
+    public static SqlPolicy LoadFile(string path)
+    {
+        var policy = Parse(File.ReadAllText(path));
+        var baseDir = Path.GetDirectoryName(Path.GetFullPath(path))!;
+
+        if (policy.Audit.Kind != AuditKind.None && !Path.IsPathRooted(policy.Audit.Path))
+        {
+            policy.Audit.Path = Path.GetFullPath(policy.Audit.Path, baseDir);
+        }
+
+        if (policy.Dialect == SqlDialect.Sqlite && !string.IsNullOrWhiteSpace(policy.ConnectionString))
+        {
+            policy.ConnectionString = ResolveSqliteDataSource(policy.ConnectionString, baseDir);
+        }
+
+        return policy;
+    }
+
+    // Leaves the string unchanged when it cannot be parsed, when there is no file-backed data source, or when the source is already absolute.
+    private static string ResolveSqliteDataSource(string connectionString, string baseDir)
+    {
+        SqliteConnectionStringBuilder builder;
+        try
+        {
+            builder = new SqliteConnectionStringBuilder(connectionString);
+        }
+        catch (ArgumentException)
+        {
+            return connectionString;
+        }
+
+        var source = builder.DataSource;
+        if (string.IsNullOrEmpty(source)
+            || string.Equals(source, ":memory:", StringComparison.OrdinalIgnoreCase)
+            || source.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
+            || Path.IsPathRooted(source))
+        {
+            return connectionString;
+        }
+
+        builder.DataSource = Path.GetFullPath(source, baseDir);
+        return builder.ToString();
+    }
 
     private void ScheduleReload()
     {

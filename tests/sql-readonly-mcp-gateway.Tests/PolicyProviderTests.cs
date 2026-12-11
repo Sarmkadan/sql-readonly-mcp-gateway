@@ -1,10 +1,94 @@
+using Microsoft.Data.Sqlite;
+
 namespace SqlReadonlyMcpGateway.Tests;
 
 public sealed class PolicyProviderTests : IDisposable
 {
     private readonly TestDatabase _db = new();
+    private readonly List<string> _policyDirs = [];
 
-    public void Dispose() => _db.Dispose();
+    public void Dispose()
+    {
+        _db.Dispose();
+        foreach (var dir in _policyDirs)
+        {
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    // Each policy gets its own folder so that relative paths can be checked without touching the process working directory.
+    private string WritePolicyFile(string yaml)
+    {
+        var dir = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "sqlgw-policy-" + Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(dir);
+        _policyDirs.Add(dir);
+        var file = Path.Combine(dir, "policy.yaml");
+        File.WriteAllText(file, yaml);
+        return file;
+    }
+
+    public static TheoryData<string> UntouchedSqliteSources => new()
+    {
+        Path.GetFullPath(Path.Combine(Path.GetTempPath(), "absolute.db")),
+        ":memory:",
+        "file:app.db?mode=ro",
+    };
+
+    [Fact]
+    public void Relative_audit_path_resolves_against_policy_directory()
+    {
+        var file = WritePolicyFile("audit: { kind: jsonl, path: logs/audit.jsonl }");
+        var policy = PolicyProvider.LoadFile(file);
+        Assert.Equal(Path.Combine(Path.GetDirectoryName(file)!, "logs", "audit.jsonl"), policy.Audit.Path);
+    }
+
+    [Fact]
+    public void Relative_sqlite_data_source_resolves_against_policy_directory()
+    {
+        var file = WritePolicyFile("connectionString: 'Data Source=app.db;Pooling=False'");
+        var policy = PolicyProvider.LoadFile(file);
+        var builder = new SqliteConnectionStringBuilder(policy.ConnectionString);
+        Assert.Equal(Path.Combine(Path.GetDirectoryName(file)!, "app.db"), builder.DataSource);
+        Assert.Contains("Pooling=False", policy.ConnectionString);
+    }
+
+    [Theory]
+    [MemberData(nameof(UntouchedSqliteSources))]
+    public void Absolute_memory_and_uri_sources_are_untouched(string source)
+    {
+        var file = WritePolicyFile($"connectionString: 'Data Source={source}'");
+        var policy = PolicyProvider.LoadFile(file);
+        Assert.Equal(source, new SqliteConnectionStringBuilder(policy.ConnectionString).DataSource);
+    }
+
+    [Fact]
+    public void Non_sqlite_connection_string_is_untouched()
+    {
+        var file = WritePolicyFile("dialect: postgres\nconnectionString: 'Host=db;Database=shop'");
+        Assert.Equal("Host=db;Database=shop", PolicyProvider.LoadFile(file).ConnectionString);
+    }
+
+    [Fact]
+    public void Audit_none_keeps_path()
+    {
+        var file = WritePolicyFile("audit: { kind: none, path: logs/audit.jsonl }");
+        Assert.Equal("logs/audit.jsonl", PolicyProvider.LoadFile(file).Audit.Path);
+    }
+
+    [Fact]
+    public void Parse_does_not_rewrite_paths()
+    {
+        var file = WritePolicyFile("audit: { kind: jsonl, path: logs/audit.jsonl }\nconnectionString: 'Data Source=app.db'");
+        var policy = PolicyProvider.Parse(File.ReadAllText(file));
+        Assert.Equal("logs/audit.jsonl", policy.Audit.Path);
+        Assert.Equal("Data Source=app.db", policy.ConnectionString);
+    }
 
     [Fact]
     public void Parses_yaml_into_policy()

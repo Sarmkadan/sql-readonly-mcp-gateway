@@ -22,6 +22,21 @@ public sealed class GatewayServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Relative_data_source_resolves_against_policy_directory()
+    {
+        var policy = File.ReadAllText(_db.PolicyPath).Replace(_db.ConnectionString, "Data Source=app.db;Pooling=False");
+        File.WriteAllText(_db.PolicyPath, policy);
+        var (policies, service, audit) = _db.CreateService();
+        using (policies)
+        using (service)
+        using (audit)
+        {
+            var text = await service.RunQueryAsync("SELECT id FROM orders WHERE id = 1");
+            Assert.Contains("| 1 |", text);
+        }
+    }
+
+    [Fact]
     public async Task Row_limit_caps_results_and_adds_note()
     {
         var (policies, service, audit) = _db.CreateService();
